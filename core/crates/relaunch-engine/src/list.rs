@@ -1,5 +1,7 @@
-//! `list`: the panel's view of Relaunch — the stored entries, the running
-//! windows not yet in Relaunch, the startup inventory, and the boot state.
+//! `list`: the panel's view of Relaunch — the stored entries, the open
+//! windows not in Relaunch, the startup inventory, and the boot state.
+//! Every open window is accounted for once: as a stored pin's window or as a
+//! `running` row, by the matcher `propose` uses ([`standings`]).
 //! Read only: listing never writes a file (D-P4; the hooks are `ensure-hooks`).
 
 use std::cmp::Ordering;
@@ -11,10 +13,14 @@ use relaunch_sys::paths::{
 };
 use serde_json::{json, Map, Number, Value};
 
+use relaunch_core::MAX_ENTRIES;
+
 use crate::compositor::{self, Window};
 use crate::env::Env;
 use crate::execcheck::{exec_is_ok_in, Mode};
+use crate::index::{DesktopIndex, Launcher};
 use crate::jq::at;
+use crate::propose::{observe, root_of, standings, Observed, PinAt, Standing};
 use crate::resolve::override_exec;
 use crate::shell::Exec;
 use crate::startup::{self, StartupItem};
@@ -95,73 +101,106 @@ fn exec_or_guess(class: &str, exec: &str) -> String {
     }
 }
 
-/// A running window, as the panel lists it.
-struct Running {
-    class: String,
-    workspace: i64,
-    exec: Option<String>,
-}
-
-fn running(windows: &[Window]) -> Vec<Running> {
-    windows
+/// What `list` shows of each open window, decided by the one matcher
+/// ([`standings`]): the address of every window a stored pin covers, per pin
+/// index, and one `running` row for every other window. Each window is in
+/// exactly one of the two.
+fn windows_rows(
+    stored: &Stored,
+    observed: &[Option<Observed>],
+    windows: &[Window],
+) -> (Vec<Vec<String>>, Vec<Map<String, Value>>) {
+    let pins: Vec<PinAt<'_>> = stored
+        .entries
         .iter()
-        .map(|w| Running {
-            class: w.class.clone(),
-            workspace: w.workspace,
-            exec: None,
+        .map(|e| PinAt {
+            window_class: &e.window_class,
+            workspace: e
+                .workspace
+                .as_u64()
+                .and_then(|w| u32::try_from(w).ok())
+                .unwrap_or(0),
+            exec: &e.exec,
         })
-        .collect()
+        .collect();
+    let stand = standings(
+        &pins,
+        &observed.iter().map(Option::as_ref).collect::<Vec<_>>(),
+    );
+    let full = stored.entries.len() >= MAX_ENTRIES;
+    let mut covered: Vec<Vec<String>> = vec![Vec::new(); stored.entries.len()];
+    let mut running: Vec<(i64, usize, Map<String, Value>)> = Vec::new();
+    for (i, w) in windows.iter().enumerate() {
+        let root = root_of(&stand, i);
+        let (state, reason) = match stand.get(root) {
+            Some(&Standing::Pinned(k)) => {
+                if let Some(open) = covered.get_mut(k) {
+                    open.push(w.address.clone());
+                }
+                continue;
+            }
+            Some(Standing::Unsupported(why)) => ("unsupported", Some(why.code())),
+            _ if full => ("unsupported", Some("entry-limit")),
+            _ => ("addable", None),
+        };
+        let o = observed.get(i).and_then(Option::as_ref);
+        let class = o.map_or(w.class.as_str(), |o| o.capture.class.as_str());
+        let label = o
+            .map(|o| o.label.as_str())
+            .filter(|l| !l.is_empty())
+            .unwrap_or(class);
+        let source = o
+            .and_then(|o| o.capture.source)
+            .map_or(json!("unverified"), |s| json!(s));
+        let same_as = windows
+            .get(root)
+            .filter(|_| root != i)
+            .map(|t| t.address.as_str());
+        let mut row = Map::new();
+        for (k, v) in [
+            ("id", json!(format!("running:{}", w.address))),
+            ("kind", json!("running")),
+            ("address", json!(w.address)),
+            ("class", json!(class)),
+            ("windowClass", json!(w.class)),
+            ("label", json!(label)),
+            ("exec", json!(o.map_or("", |o| o.capture.exec.as_str()))),
+            ("execSource", source),
+            ("workspace", json!(w.workspace)),
+            ("state", json!(state)),
+            ("reason", json!(reason)),
+            ("sameAs", json!(same_as)),
+            ("enabled", json!(false)),
+            ("inRelaunch", json!(false)),
+        ] {
+            row.insert(k.into(), v);
+        }
+        running.push((w.workspace, i, row));
+    }
+    running.sort_by_key(|&(ws, i, _)| (ws, i));
+    (covered, running.into_iter().map(|(_, _, r)| r).collect())
 }
 
-fn rows(stored: &Stored, startup: &[StartupItem], live: Vec<Running>) -> Vec<Map<String, Value>> {
+fn rows(
+    stored: &Stored,
+    startup: &[StartupItem],
+    observed: &[Option<Observed>],
+    windows: &[Window],
+) -> Vec<Map<String, Value>> {
     let obj = |v: Value| match v {
         Value::Object(m) => m,
         _ => Map::new(),
     };
-    let in_relaunch: Vec<String> = stored
-        .entries
-        .iter()
-        .map(|e| e.window_class.to_lowercase())
-        .collect();
+    let (covered, from_running) = windows_rows(stored, observed, windows);
 
-    let mut live: Vec<Running> = live
-        .into_iter()
-        .filter(|r| !r.class.is_empty() && r.workspace >= 1)
-        .collect();
-    live.sort_by(|a, b| {
-        a.workspace
-            .cmp(&b.workspace)
-            .then_with(|| a.class.cmp(&b.class))
-    });
-    let mut by_class: Vec<Running> = Vec::new();
-    for r in live {
-        if !by_class.iter().any(|k| k.class == r.class) {
-            by_class.push(r);
-        }
-    }
-    by_class.sort_by(|a, b| a.class.cmp(&b.class));
-    let from_running = by_class
-        .into_iter()
-        .filter(|r| !in_relaunch.contains(&r.class.to_ascii_lowercase()))
-        .map(|r| {
-            let (exec, source) = match r.exec.filter(|e| !e.is_empty()) {
-                Some(e) => (e, "terminal"),
-                None => (Exec::guess(&r.class).into_string(), "guess"),
-            };
-            obj(json!({
-                "id": format!("running:{}", r.class), "kind": "running", "class": r.class,
-                "label": r.class, "exec": exec, "execSource": source, "workspace": r.workspace,
-                "enabled": false, "inRelaunch": false,
-            }))
-        });
-
-    let mut entries: Vec<&StoredEntry> = stored.entries.iter().collect();
-    entries.sort_by(|a, b| {
+    let mut entries: Vec<(&StoredEntry, &Vec<String>)> =
+        stored.entries.iter().zip(&covered).collect();
+    entries.sort_by(|(a, _), (b, _)| {
         num_cmp(&a.workspace, &b.workspace)
             .then_with(|| a.window_class.cmp(&b.window_class))
             .then_with(|| a.class.cmp(&b.class))
     });
-    let from_relaunch = entries.into_iter().map(|e| {
+    let from_relaunch = entries.into_iter().map(|(e, open)| {
         obj(json!({
             "id": format!("relaunch:{}", e.class), "kind": "relaunch", "class": e.class,
             "windowClass": e.window_class,
@@ -169,6 +208,7 @@ fn rows(stored: &Stored, startup: &[StartupItem], live: Vec<Running>) -> Vec<Map
             "exec": exec_or_guess(&e.window_class, &e.exec), "execSource": e.exec_source,
             "execText": if stored.signed { crate::edit::exec_text(&e.exec) } else { e.exec.clone() },
             "workspace": e.workspace, "enabled": e.enabled, "inRelaunch": true,
+            "windows": open,
         }))
     });
 
@@ -181,6 +221,7 @@ fn rows(stored: &Stored, startup: &[StartupItem], live: Vec<Running>) -> Vec<Map
     });
 
     from_running
+        .into_iter()
         .chain(from_relaunch)
         .chain(from_startup)
         .collect()
@@ -250,7 +291,9 @@ pub fn state(env: &Env) -> Result<Value, String> {
             _ => Value::Null,
         })
         .collect();
-    let rows: Vec<Value> = rows(&stored, &startup, running(&windows))
+    let index = DesktopIndex::build(&env.app_dirs, Launcher::detect(&env.path));
+    let observed = observe(&env.proc, &index, &windows);
+    let rows: Vec<Value> = rows(&stored, &startup, &observed, &windows)
         .into_iter()
         .map(|r| {
             let signed = stored.signed && r.get("kind") == Some(&json!("relaunch"));
@@ -397,58 +440,384 @@ mod tests {
         );
     }
 
-    fn win(class: &str, workspace: i64) -> Running {
-        Running {
+    use std::collections::BTreeSet;
+    use std::path::Path;
+
+    use relaunch_core::{Entry, ExecSource, Provenance};
+
+    use crate::propose::{build, Base};
+    use crate::resolve::Capture;
+
+    fn window(address: &str, class: &str, workspace: i64) -> Window {
+        Window {
+            address: address.to_owned(),
+            pid: Some(1),
             class: class.to_owned(),
             workspace,
-            exec: None,
+            floating: None,
+            xwayland: Some(false),
+            monitor: None,
+            title: String::new(),
+        }
+    }
+
+    fn runs(class: &str, argv: &[&str]) -> Capture {
+        let argv: Vec<String> = argv.iter().map(|&a| a.to_owned()).collect();
+        Capture {
+            class: class.to_owned(),
+            exec: relaunch_desktop::canonical_exec_string(&argv),
+            argv,
+            source: Some(ExecSource::Cmdline),
+            provenance: Provenance::Host,
+            desktop: None,
+            cwd: None,
+            hosted: None,
+            trusted_window: true,
+        }
+    }
+
+    fn seen(w: &Window, capture: Capture, label: &str) -> Observed {
+        Observed {
+            window: w.clone(),
+            capture,
+            label: label.to_owned(),
+        }
+    }
+
+    /// One window of every kind `list` can meet, with its capture, and the
+    /// signed pins some of them are the windows of.
+    fn every_case() -> (Vec<(Window, Option<Observed>)>, Vec<Entry>) {
+        let mut cases = Vec::new();
+        let mut add =
+            |address: &str, class: &str, ws: i64, capture: Option<Capture>, label: &str| {
+                let w = window(address, class, ws);
+                let o = capture.map(|c| seen(&w, c, label));
+                cases.push((w, o));
+            };
+        // Pinned, alone at its place.
+        add(
+            "0xa",
+            "signal",
+            5,
+            Some(runs("signal", &["signal-desktop"])),
+            "Signal",
+        );
+        // The 2026-11-15 report: btop in a foot on 9, foot pins on 6 and 7.
+        add(
+            "0xb",
+            "foot",
+            6,
+            Some(runs("foot", &["foot", "-e", "bash"])),
+            "bash",
+        );
+        add(
+            "0xc",
+            "foot",
+            9,
+            Some(runs("foot", &["foot", "-e", "btop"])),
+            "btop",
+        );
+        // Two windows of one class at a pinned place, different commands.
+        add("0xd", "foot", 7, Some(runs("foot", &["foot"])), "Foot");
+        add(
+            "0xe",
+            "foot",
+            7,
+            Some(runs("foot", &["foot", "-e", "htop"])),
+            "htop",
+        );
+        // An identical second window of a pinned one, and of an unpinned one.
+        add(
+            "0xf",
+            "signal",
+            5,
+            Some(runs("signal", &["signal-desktop"])),
+            "Signal",
+        );
+        add(
+            "0x10",
+            "disktree",
+            7,
+            Some(runs("disktree", &["disktree"])),
+            "disktree",
+        );
+        add(
+            "0x11",
+            "disktree",
+            7,
+            Some(runs("disktree", &["disktree"])),
+            "disktree",
+        );
+        // Nothing can be pinned: special workspace, no command, no process.
+        add(
+            "0x12",
+            "scratch",
+            -98,
+            Some(runs("scratch", &["scratch"])),
+            "scratch",
+        );
+        add(
+            "0x13",
+            "legacy-x11",
+            3,
+            Some(Capture {
+                source: None,
+                trusted_window: false,
+                ..runs("legacy-x11", &["x"])
+            }),
+            "legacy-x11",
+        );
+        add("0x14", "", 2, None, "");
+        // A second instance of a pinned app on another workspace.
+        add(
+            "0x15",
+            "signal",
+            8,
+            Some(runs("signal", &["signal-desktop"])),
+            "Signal",
+        );
+
+        let pinned = ["0xa", "0xb", "0xd"];
+        let first: Vec<Observed> = cases
+            .iter()
+            .filter(|(w, _)| pinned.contains(&w.address.as_str()))
+            .filter_map(|(_, o)| o.clone())
+            .collect();
+        let mut entries = build(Path::new("/nonexistent"), &Base::default(), first)
+            .unwrap()
+            .proposal
+            .entries;
+        // A pin with no window open, on the workspace of nothing.
+        let mut gone = entries[0].clone();
+        "relauncher-00000000000000ff".clone_into(&mut gone.class);
+        "gone".clone_into(&mut gone.window_class);
+        entries.push(gone);
+        (cases, entries)
+    }
+
+    fn stored_of(entries: &[Entry]) -> Stored {
+        Stored {
+            signed: true,
+            entries: entries
+                .iter()
+                .map(|e| StoredEntry {
+                    class: e.class.clone(),
+                    window_class: e.window_class.clone(),
+                    workspace: Number::from(e.workspace),
+                    exec: e.exec.clone(),
+                    exec_source: String::new(),
+                    enabled: e.enabled,
+                    label: e.label.clone(),
+                    float: e.float,
+                })
+                .collect(),
+            ..Stored::empty()
+        }
+    }
+
+    /// Every window is exactly once either a pin's window or a not-in-relaunch
+    /// row with a state, and a row is never a pinned window.
+    fn assert_partition(stored: &Stored, cases: &[(Window, Option<Observed>)]) {
+        let windows: Vec<Window> = cases.iter().map(|(w, _)| w.clone()).collect();
+        let observed: Vec<Option<Observed>> = cases.iter().map(|(_, o)| o.clone()).collect();
+        let (covered, running) = windows_rows(stored, &observed, &windows);
+        let mut seen: Vec<String> = covered.iter().flatten().cloned().collect();
+        for r in &running {
+            let state = r.get("state").and_then(Value::as_str).unwrap_or_default();
+            let reason = r.get("reason").and_then(Value::as_str);
+            assert!(
+                (state == "addable" && reason.is_none())
+                    || (state == "unsupported" && reason.is_some()),
+                "{r:?}"
+            );
+            seen.push(
+                r.get("address")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            );
+        }
+        let mut all: Vec<String> = windows.iter().map(|w| w.address.clone()).collect();
+        seen.sort();
+        all.sort();
+        assert_eq!(seen, all, "each window exactly once");
+    }
+
+    #[test]
+    fn every_open_window_is_a_pins_or_a_row_exactly_once() {
+        let (cases, entries) = every_case();
+        let stored = stored_of(&entries);
+        assert_partition(&stored, &cases);
+        let windows: Vec<Window> = cases.iter().map(|(w, _)| w.clone()).collect();
+        let observed: Vec<Option<Observed>> = cases.iter().map(|(_, o)| o.clone()).collect();
+        let (covered, running) = windows_rows(&stored, &observed, &windows);
+        let row = |a: &str| {
+            running
+                .iter()
+                .find(|r| r.get("address") == Some(&json!(a)))
+                .map(|r| {
+                    (
+                        r.get("state")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                        r.get("reason").and_then(Value::as_str).map(str::to_owned),
+                        r.get("label")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                    )
+                })
+        };
+        let addable = |label: &str| Some(("addable".to_owned(), None, label.to_owned()));
+        let unsupported = |why: &str, label: &str| {
+            Some((
+                "unsupported".to_owned(),
+                Some(why.to_owned()),
+                label.to_owned(),
+            ))
+        };
+        assert_eq!(
+            row("0xc"),
+            addable("btop"),
+            "pins of its class elsewhere do not hide it"
+        );
+        assert_eq!(row("0xe"), addable("htop"));
+        assert_eq!(row("0x10"), addable("disktree"));
+        assert_eq!(row("0x11"), addable("disktree"));
+        assert_eq!(
+            running
+                .iter()
+                .find(|r| r.get("address") == Some(&json!("0x11")))
+                .and_then(|r| r.get("sameAs")),
+            Some(&json!("0x10"))
+        );
+        assert_eq!(row("0x12"), unsupported("special-workspace", "scratch"));
+        assert_eq!(row("0x13"), unsupported("no-command", "legacy-x11"));
+        assert_eq!(row("0x14"), unsupported("no-process", ""));
+        assert_eq!(
+            row("0x15"),
+            addable("Signal"),
+            "a second instance elsewhere"
+        );
+        for pinned in ["0xa", "0xb", "0xd", "0xf"] {
+            assert_eq!(row(pinned), None, "{pinned} is a pin's window");
+        }
+        let signal = entries
+            .iter()
+            .position(|e| e.window_class == "signal")
+            .unwrap();
+        assert_eq!(covered[signal], ["0xa", "0xf"]);
+        assert!(covered.last().unwrap().is_empty(), "a pin with no window");
+    }
+
+    #[test]
+    fn no_subset_or_order_of_windows_loses_one() {
+        let (cases, entries) = every_case();
+        let stored = stored_of(&entries);
+        let n = cases.len();
+        for mask in 0u32..(1 << n) {
+            let subset: Vec<_> = (0..n)
+                .filter(|i| mask & (1 << i) != 0)
+                .map(|i| cases[i].clone())
+                .collect();
+            assert_partition(&stored, &subset);
+            let mut reversed = subset.clone();
+            reversed.reverse();
+            assert_partition(&stored, &reversed);
+            if !subset.is_empty() {
+                let mut rotated = subset.clone();
+                rotated.rotate_left(mask as usize % subset.len());
+                assert_partition(&stored, &rotated);
+            }
         }
     }
 
     #[test]
-    fn running_rows_dedupe_to_the_lowest_workspace_and_skip_stored_classes() {
-        let stored = Stored {
-            entries: vec![StoredEntry {
-                class: "relauncher-00000000000000a1".into(),
-                window_class: "Kept".into(),
-                workspace: Number::from(1),
-                exec: String::new(),
-                exec_source: String::new(),
-                enabled: true,
-                label: String::new(),
-                float: None,
-            }],
-            ..Stored::empty()
-        };
-        let live = vec![
-            win("Twice", 5),
-            win("kept", 3),
-            win("Twice", 2),
-            win("Special", -98),
-            win("", 1),
-        ];
-        let r = rows(&stored, &[], live);
-        let running: Vec<(&str, i64)> = r
+    fn every_order_of_the_shared_places_loses_no_window() {
+        let (cases, entries) = every_case();
+        let stored = stored_of(&entries);
+        let core: Vec<_> = cases
             .iter()
-            .filter(|m| m.get("kind") == Some(&json!("running")))
-            .map(|m| {
-                (
-                    m.get("class").and_then(Value::as_str).unwrap_or_default(),
-                    m.get("workspace")
-                        .and_then(Value::as_i64)
-                        .unwrap_or_default(),
-                )
+            .filter(|(w, _)| {
+                ["0xa", "0xd", "0xe", "0xf", "0x10", "0x11"].contains(&w.address.as_str())
             })
+            .cloned()
             .collect();
-        assert_eq!(running, [("Twice", 2)]);
-        let relaunch = r
+        let mut order: Vec<usize> = (0..core.len()).collect();
+        let mut count = 0;
+        // Heap's algorithm: every permutation once.
+        let mut c = vec![0usize; order.len()];
+        let check = |order: &[usize]| {
+            let permuted: Vec<_> = order.iter().map(|&i| core[i].clone()).collect();
+            assert_partition(&stored, &permuted);
+        };
+        check(&order);
+        count += 1;
+        let mut i = 0;
+        while i < order.len() {
+            if c[i] < i {
+                if i % 2 == 0 {
+                    order.swap(0, i);
+                } else {
+                    order.swap(c[i], i);
+                }
+                check(&order);
+                count += 1;
+                c[i] += 1;
+                i = 0;
+            } else {
+                c[i] = 0;
+                i += 1;
+            }
+        }
+        assert_eq!(count, 720);
+    }
+
+    #[test]
+    fn list_and_save_match_each_window_to_the_same_pin() {
+        let (cases, entries) = every_case();
+        let stored = stored_of(&entries);
+        let windows: Vec<Window> = cases.iter().map(|(w, _)| w.clone()).collect();
+        let observed: Vec<Option<Observed>> = cases.iter().map(|(_, o)| o.clone()).collect();
+        let (covered, running) = windows_rows(&stored, &observed, &windows);
+        let base = Base {
+            entries: entries.clone(),
+            ..Base::default()
+        };
+        let save = build(
+            Path::new("/nonexistent"),
+            &base,
+            observed.iter().flatten().cloned().collect(),
+        )
+        .unwrap();
+        let ids: BTreeSet<&str> = entries.iter().map(|e| e.class.as_str()).collect();
+        let kept: BTreeSet<&str> = save
+            .proposal
+            .entries
             .iter()
-            .find(|m| m.get("kind") == Some(&json!("relaunch")))
-            .unwrap();
+            .map(|e| e.class.as_str())
+            .filter(|c| ids.contains(c))
+            .collect();
+        let listed: BTreeSet<&str> = entries
+            .iter()
+            .zip(&covered)
+            .filter(|(_, open)| !open.is_empty())
+            .map(|(e, _)| e.class.as_str())
+            .collect();
         assert_eq!(
-            relaunch.get("exec"),
-            Some(&json!("kept")),
-            "an empty exec shows the guess"
+            kept, listed,
+            "the pins a Save keeps are the pins list shows open"
+        );
+        let new_pins = save.proposal.entries.len() - kept.len();
+        let addable_roots = running
+            .iter()
+            .filter(|r| r.get("state") == Some(&json!("addable")))
+            .filter(|r| r.get("sameAs") == Some(&Value::Null))
+            .count();
+        assert_eq!(
+            new_pins, addable_roots,
+            "a Save adds exactly the addable windows"
         );
     }
 

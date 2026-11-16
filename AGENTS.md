@@ -220,9 +220,14 @@ or nothing.
 - Recapture never relabels an `overrides-table` entry. Its exec is the user's
   text and is protected, so a label describing the live hosted command would
   describe something it does not run.
-- `list` (panel display) must not index `.desktop` files or resolve
-  launchers. It reads saved rows, cheap terminal identity, and startup
-  lines. Resolve only on `save` and `import`.
+- `list` partitions the open windows; it never filters one out. Every window
+  `hyprctl clients` reports is exactly once either a stored pin's window (the
+  `relaunch` row's `windows`) or a `WINDOWS NOT IN RELAUNCH` row, `addable` or
+  `unsupported` with its reason. Which one is decided only by
+  `propose::standings`, the matcher Save and `import` use; do not add a second
+  matching rule anywhere. So `list` captures each window (`.desktop` index,
+  `/proc`), but it still writes nothing. The panel's + imports by compositor
+  address.
 - Recapture refreshes workspace and re-heals the exec. A `guess`/`cmdline`
   fallback yields to any resolved value, and a `terminal` or `desktop-file`
   exec is rewritten whenever live resolution disagrees with it — otherwise a

@@ -27,6 +27,7 @@ use serde_json::{json, Map, Value};
 use crate::compositor::{self, Window};
 use crate::config::{classify, Kind};
 use crate::env::Env;
+use crate::host::Proc;
 use crate::index::{DesktopIndex, Launcher};
 use crate::launcher;
 use crate::resolve::{capture_label, capture_resolve, Capture};
@@ -119,26 +120,9 @@ pub fn run(env: &Env, mode: SaveMode) -> Result<Value, String> {
     launcher::reconcile(&env.config_dir, &live).map_err(|e| format!("launcher dir: {e}"))?;
     let windows = compositor::clients(env)?;
     let index = DesktopIndex::build(&env.app_dirs, Launcher::detect(&env.path));
-    let observed = windows
-        .iter()
-        .filter(|w| w.is_resolvable())
-        .map(|window| {
-            let capture = capture_resolve(
-                &env.proc,
-                &index,
-                &window.class,
-                window.host_pid(),
-                window.xwayland,
-                window.shares_process(&windows),
-            );
-            let window = window.clone();
-            let label = capture_label(&index, &capture);
-            Observed {
-                window,
-                capture,
-                label,
-            }
-        })
+    let observed = observe(&env.proc, &index, &windows)
+        .into_iter()
+        .flatten()
         .collect();
     let mut built = build(&env.config_dir, &base, observed)?;
     if mode == SaveMode::Merge {
@@ -232,6 +216,7 @@ pub fn merged(candidates: &[Value]) -> Vec<Value> {
 const DUPLICATE_WINDOW: &str = "duplicate-window";
 
 /// One window's capture, with the label a new pin would get.
+#[derive(Clone, Debug)]
 pub struct Observed {
     /// The window.
     pub window: Window,
@@ -254,46 +239,169 @@ pub struct Built {
 /// may share one place, each running a different command.
 pub type Place = (String, u32);
 
-/// The stored pin each capture continues, if any, index for index with
-/// `wanted` (each capture's place and command). A stored pin is continued at
-/// most once. Per place:
-///
-/// - one stored pin and one capture: they are the same window, whatever its
-///   command now (a command the user typed never equals the captured one, and
-///   a changed command shows as changed rather than as a new pin);
-/// - otherwise a capture continues the stored pin with exactly its command,
-///   and every other capture is a new pin. A typed command on a place several
-///   windows share continues only a window running exactly it.
+/// Each window's capture, index for index with `windows`: `None` for a window
+/// the compositor reports without a process or a class.
 #[must_use]
-pub fn correlate<'a>(stored: &'a [Entry], wanted: &[(Place, &str)]) -> Vec<Option<&'a Entry>> {
-    let mut at: BTreeMap<Place, Vec<&Entry>> = BTreeMap::new();
-    for e in stored {
-        at.entry((e.window_class.clone(), e.workspace))
-            .or_default()
-            .push(e);
-    }
-    let mut sharing: BTreeMap<&Place, usize> = BTreeMap::new();
-    for (place, _) in wanted {
-        *sharing.entry(place).or_default() += 1;
-    }
-    let mut used: BTreeSet<&str> = BTreeSet::new();
-    wanted
+pub fn observe(proc: &Proc, index: &DesktopIndex, windows: &[Window]) -> Vec<Option<Observed>> {
+    windows
         .iter()
-        .map(|(place, exec)| {
-            let pins = at.get(place).map_or(&[][..], Vec::as_slice);
-            let found = match pins {
-                [only] if sharing.get(place) == Some(&1) => Some(*only),
-                _ => pins
-                    .iter()
-                    .copied()
-                    .find(|e| e.exec == *exec && !used.contains(e.class.as_str())),
-            };
-            if let Some(e) = found {
-                used.insert(e.class.as_str());
-            }
-            found
+        .map(|window| {
+            window.is_resolvable().then(|| {
+                let capture = capture_resolve(
+                    proc,
+                    index,
+                    &window.class,
+                    window.host_pid(),
+                    window.xwayland,
+                    window.shares_process(windows),
+                );
+                let label = capture_label(index, &capture);
+                Observed {
+                    window: window.clone(),
+                    capture,
+                    label,
+                }
+            })
         })
         .collect()
+}
+
+/// A stored pin as the matcher reads it: where it is and what it runs.
+#[derive(Clone, Copy, Debug)]
+pub struct PinAt<'a> {
+    /// The class its window carries.
+    pub window_class: &'a str,
+    /// Its workspace; 0 for none a window can be on.
+    pub workspace: u32,
+    /// Its command.
+    pub exec: &'a str,
+}
+
+impl<'a> From<&'a Entry> for PinAt<'a> {
+    fn from(e: &'a Entry) -> Self {
+        Self {
+            window_class: &e.window_class,
+            workspace: e.workspace,
+            exec: &e.exec,
+        }
+    }
+}
+
+/// Why nothing can be pinned for a window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unsupported {
+    /// The compositor reports no process or no class for it.
+    NoProcess,
+    /// No launch command can be derived for it.
+    NoCommand,
+    /// It is on a special workspace; pins name workspace 1 or higher.
+    SpecialWorkspace,
+}
+
+impl Unsupported {
+    /// The reason as the panel reads it.
+    #[must_use]
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::NoProcess => "no-process",
+            Self::NoCommand => "no-command",
+            Self::SpecialWorkspace => "special-workspace",
+        }
+    }
+}
+
+/// Where one open window stands against the stored pins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Standing {
+    /// It is the window of the pin at this index of the pins.
+    Pinned(usize),
+    /// It has no pin: one would be made for it.
+    New,
+    /// It matches the window at this index (earlier in compositor order) in
+    /// class, workspace and command, so nothing tells them apart: it stands
+    /// where that one does.
+    SameAs(usize),
+    /// Nothing can be pinned for it.
+    Unsupported(Unsupported),
+}
+
+/// The one matcher between open windows and stored pins, used by `propose`,
+/// `list` and `import` alike: a [`Standing`] for every window, index for
+/// index with `observed` (`None` is a window [`observe`] could not capture).
+///
+/// A pin's place is its window class and workspace. Per place:
+///
+/// - one pin and one window there: they are the same, whatever its command
+///   now (a command the user typed never equals the captured one, and a
+///   changed command shows as changed rather than as a new pin);
+/// - otherwise a window is the pin with exactly its command, and every other
+///   window is new. A pin is matched at most once.
+#[must_use]
+pub fn standings(pins: &[PinAt<'_>], observed: &[Option<&Observed>]) -> Vec<Standing> {
+    let mut first: BTreeMap<(Place, &str), usize> = BTreeMap::new();
+    let mut wanted: Vec<(usize, Place, &str)> = Vec::new();
+    let mut out: Vec<Standing> = observed
+        .iter()
+        .enumerate()
+        .map(|(i, o)| {
+            let Some(o) = o else {
+                return Standing::Unsupported(Unsupported::NoProcess);
+            };
+            if o.capture.source.is_none() {
+                return Standing::Unsupported(Unsupported::NoCommand);
+            }
+            let Some(ws) = u32::try_from(o.window.workspace).ok().filter(|&w| w >= 1) else {
+                return Standing::Unsupported(Unsupported::SpecialWorkspace);
+            };
+            let place = (o.capture.class.clone(), ws);
+            match first.entry((place.clone(), o.capture.exec.as_str())) {
+                std::collections::btree_map::Entry::Occupied(e) => Standing::SameAs(*e.get()),
+                std::collections::btree_map::Entry::Vacant(e) => {
+                    e.insert(i);
+                    wanted.push((i, place, o.capture.exec.as_str()));
+                    Standing::New
+                }
+            }
+        })
+        .collect();
+    let mut at: BTreeMap<(&str, u32), Vec<usize>> = BTreeMap::new();
+    for (k, p) in pins.iter().enumerate() {
+        at.entry((p.window_class, p.workspace)).or_default().push(k);
+    }
+    let mut sharing: BTreeMap<&Place, usize> = BTreeMap::new();
+    for (_, place, _) in &wanted {
+        *sharing.entry(place).or_default() += 1;
+    }
+    let mut used: BTreeSet<usize> = BTreeSet::new();
+    for (i, place, exec) in &wanted {
+        let here = at
+            .get(&(place.0.as_str(), place.1))
+            .map_or(&[][..], Vec::as_slice);
+        let found = match here {
+            [only] if sharing.get(place) == Some(&1) => Some(*only),
+            _ => here
+                .iter()
+                .copied()
+                .find(|&k| pins.get(k).is_some_and(|p| p.exec == *exec) && !used.contains(&k)),
+        };
+        if let (Some(k), Some(slot)) = (found, out.get_mut(*i)) {
+            used.insert(k);
+            *slot = Standing::Pinned(k);
+        }
+    }
+    out
+}
+
+/// The window a [`Standing::SameAs`] chain ends at.
+#[must_use]
+pub fn root_of(stand: &[Standing], mut i: usize) -> usize {
+    while let Some(&Standing::SameAs(j)) = stand.get(i) {
+        if j >= i {
+            break;
+        }
+        i = j;
+    }
+    i
 }
 
 /// A new pin's id for a window at `place`: one no pin in `taken` has (a
@@ -366,57 +474,41 @@ pub(crate) fn pin(
 ///
 /// A message if the resulting document would not validate.
 pub fn build(config_dir: &Path, base: &Base, observed: Vec<Observed>) -> Result<Built, String> {
-    // Of several proposable windows with one class, workspace and command, the
-    // first in compositor order is the pin's; the rest are its duplicates.
-    let mut chosen: BTreeMap<(Place, String), usize> = BTreeMap::new();
-    for (i, o) in observed.iter().enumerate() {
-        if let (Some(_), Ok(ws)) = (o.capture.source, u32::try_from(o.window.workspace)) {
-            if ws >= 1 {
-                chosen
-                    .entry(((o.capture.class.clone(), ws), o.capture.exec.clone()))
-                    .or_insert(i);
-            }
-        }
-    }
-    // Correlated in compositor order, so of several new pins at one place the
-    // first window's is minted first.
-    let mut order: Vec<(&(Place, String), usize)> = chosen.iter().map(|(k, &i)| (k, i)).collect();
-    order.sort_by_key(|&(_, i)| i);
-    let wanted: Vec<(Place, &str)> = order
-        .iter()
-        .map(|((p, x), _)| (p.clone(), x.as_str()))
-        .collect();
-    let continues: BTreeMap<usize, Option<&Entry>> = order
-        .iter()
-        .map(|&(_, i)| i)
-        .zip(correlate(&base.entries, &wanted))
-        .collect();
+    let pins: Vec<PinAt<'_>> = base.entries.iter().map(PinAt::from).collect();
+    let stand = standings(&pins, &observed.iter().map(Some).collect::<Vec<_>>());
     let mut taken: BTreeSet<String> = base.entries.iter().map(|e| e.class.clone()).collect();
     let mut entries: BTreeMap<String, Entry> = BTreeMap::new();
     let mut candidates = Vec::with_capacity(observed.len());
-    for (i, o) in observed.into_iter().enumerate() {
+    for (o, standing) in observed.into_iter().zip(stand) {
         let mut reason = None;
         let mut proposed: Option<Entry> = None;
-        if let Some(source) = o.capture.source {
-            match u32::try_from(o.window.workspace).ok().filter(|&w| w >= 1) {
-                None => reason = Some("special-workspace".to_owned()),
-                Some(ws) => {
-                    let place = (o.capture.class.clone(), ws);
-                    if let Some(stored) = continues.get(&i).filter(|_| entries.len() < MAX_ENTRIES)
-                    {
-                        let new_id = || fresh_id(&mut taken, &place);
-                        match pin(config_dir, *stored, new_id, &o, source, ws)
-                            .and_then(|e| e.validate().map(|()| e).map_err(|e| format!("{e:?}")))
-                        {
-                            Ok(e) => proposed = Some(e),
-                            Err(e) => reason = Some(format!("invalid: {e}")),
-                        }
-                    } else if continues.contains_key(&i) {
-                        reason = Some("entry-limit".to_owned());
-                    } else {
-                        reason = Some(DUPLICATE_WINDOW.to_owned());
-                    }
+        let stored = match standing {
+            Standing::Pinned(k) => Some(base.entries.get(k)),
+            Standing::New => Some(None),
+            Standing::SameAs(_) => {
+                reason = Some(DUPLICATE_WINDOW.to_owned());
+                None
+            }
+            Standing::Unsupported(Unsupported::SpecialWorkspace) => {
+                reason = Some(Unsupported::SpecialWorkspace.code().to_owned());
+                None
+            }
+            Standing::Unsupported(_) => None,
+        };
+        if let (Some(stored), Some(source), Ok(ws)) =
+            (stored, o.capture.source, u32::try_from(o.window.workspace))
+        {
+            if entries.len() < MAX_ENTRIES {
+                let place = (o.capture.class.clone(), ws);
+                let new_id = || fresh_id(&mut taken, &place);
+                match pin(config_dir, stored, new_id, &o, source, ws)
+                    .and_then(|e| e.validate().map(|()| e).map_err(|e| format!("{e:?}")))
+                {
+                    Ok(e) => proposed = Some(e),
+                    Err(e) => reason = Some(format!("invalid: {e}")),
                 }
+            } else {
+                reason = Some("entry-limit".to_owned());
             }
         }
         let mut row = o.capture.to_json();

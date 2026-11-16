@@ -17,7 +17,10 @@ use crate::compositor::{self, Window};
 use crate::env::Env;
 use crate::index::{DesktopIndex, Launcher};
 use crate::launcher;
-use crate::propose::{commit_reply, correlate, fresh_id, pin, read_base, Base, Observed};
+use crate::propose::{
+    commit_reply, fresh_id, observe, pin, read_base, root_of, standings, Base, Observed, PinAt,
+    Standing, Unsupported,
+};
 use crate::resolve::{capture_label, capture_resolve, display_label};
 
 /// The base's entries with `entry` put in its id's place, in canonical order.
@@ -39,89 +42,152 @@ fn with_entry(base: &Base, entry: Entry) -> Proposal {
 /// on `PATH` can stand in for it.
 const SHELL: &str = "/usr/bin/bash";
 
-/// The running window a class names (ASCII case ignored).
-fn window_for_class(windows: &[Window], class: &str) -> Option<Window> {
-    windows
-        .iter()
-        .filter(|w| w.is_resolvable())
-        .find(|w| w.class.eq_ignore_ascii_case(class))
-        .cloned()
+/// The window `import` pins.
+#[derive(Clone, Copy, Debug)]
+pub enum Target<'a> {
+    /// The open window at this compositor address, on its own workspace.
+    Address(&'a str),
+    /// A window class, pinned to this workspace: its window there if one is
+    /// open (one without a pin first), else its first window elsewhere, else
+    /// none (only a root-owned system launcher can then name a command).
+    Class(&'a str, u32),
 }
 
-/// `import --class C --workspace N`: pin a window class to a workspace,
-/// enabled, with the command its running window's capture yields (spec
-/// §8/§9); without a window only a root-owned system launcher can name one.
-/// The class's pin already on that workspace, if any, is replaced and keeps
-/// what a Save keeps (its id, an `overrides-table` command, a label).
+/// `import --address A` or `import --class C --workspace N`: pin one window,
+/// enabled, with the command its capture yields (spec §8/§9). Where it stands
+/// is decided by [`standings`], the matcher `list` and `propose` use: a window
+/// that is already a pin's replaces that pin, keeping what a Save keeps (its
+/// id, an `overrides-table` command, a label); any other window is a new pin.
 ///
 /// # Errors
 ///
-/// A message if the base is unreadable, nothing verifiable names a command for
-/// the class, or the result would not validate.
-pub fn import(env: &Env, class: &str, workspace: u32) -> Result<Value, String> {
-    if workspace < 1 {
-        return Err("import requires --workspace N (N>=1)".into());
-    }
+/// A message if the base is unreadable, the window is not open or nothing
+/// can be pinned for it, or the result would not validate.
+pub fn import(env: &Env, target: Target<'_>) -> Result<Value, String> {
     let base = read_base(&env.config_dir)?;
     let windows = compositor::clients(env).unwrap_or_default();
     let index = DesktopIndex::build(&env.app_dirs, Launcher::detect(&env.path));
-    let window = window_for_class(&windows, class);
-    let capture = match &window {
-        Some(w) => capture_resolve(
-            &env.proc,
-            &index,
-            &w.class,
-            w.host_pid(),
-            w.xwayland,
-            w.shares_process(&windows),
+    let mut observed = observe(&env.proc, &index, &windows);
+    let pins: Vec<PinAt<'_>> = base.entries.iter().map(PinAt::from).collect();
+    let (pick, named) = match target {
+        Target::Address(address) => (
+            windows
+                .iter()
+                .position(|w| w.address == address)
+                .ok_or_else(|| format!("import: no open window at {address}"))?,
+            address,
         ),
-        None => capture_resolve(&env.proc, &index, class, 0, Some(true), false),
+        Target::Class(class, workspace) => (
+            pick_of_class(env, &index, &pins, &mut observed, class, workspace)?,
+            class,
+        ),
     };
-    let Some(source) = capture.source else {
-        return Err(format!(
-            "import: no verifiable launch command for {class}: an untrusted (XWayland) window is trusted only through a root-owned launcher. Install a .desktop for it in /usr/share/applications (one under ~/.local/share is not trusted for such a window)."
-        ));
+    let stand = standings(
+        &pins,
+        &observed.iter().map(Option::as_ref).collect::<Vec<_>>(),
+    );
+    let root = root_of(&stand, pick);
+    let stored = match stand.get(root) {
+        Some(&Standing::Pinned(k)) => base.entries.get(k),
+        Some(Standing::Unsupported(why)) => return Err(refusal(*why, named)),
+        _ => None,
     };
-    let label = capture_label(&index, &capture);
-    let observed = Observed {
-        window: window.unwrap_or_else(|| Window {
-            address: String::new(),
-            pid: None,
-            class: capture.class.clone(),
-            workspace: i64::from(workspace),
-            floating: None,
-            xwayland: None,
-            monitor: None,
-            title: String::new(),
-        }),
-        capture,
-        label,
+    let Some(Some(observed)) = observed.get(root) else {
+        return Err(refusal(Unsupported::NoProcess, named));
+    };
+    let (Some(source), Ok(workspace)) = (
+        observed.capture.source,
+        u32::try_from(observed.window.workspace),
+    ) else {
+        return Err(refusal(Unsupported::NoCommand, named));
     };
     let place = (observed.capture.class.clone(), workspace);
-    let stored = correlate(
-        &base.entries,
-        &[(place.clone(), observed.capture.exec.as_str())],
-    )
-    .pop()
-    .flatten();
     let mut taken = base.entries.iter().map(|e| e.class.clone()).collect();
     let new_id = || fresh_id(&mut taken, &place);
     let entry = Entry {
         enabled: true,
-        ..pin(
-            &env.config_dir,
-            stored,
-            new_id,
-            &observed,
-            source,
-            workspace,
-        )?
+        ..pin(&env.config_dir, stored, new_id, observed, source, workspace)?
     };
     entry.validate().map_err(|e| format!("import: {e:?}"))?;
     Ok(Value::Object(commit_reply(
         &base,
         &with_entry(&base, entry),
     )?))
+}
+
+/// Why `import` pins nothing for `named`.
+fn refusal(why: Unsupported, named: &str) -> String {
+    match why {
+        Unsupported::NoCommand => format!(
+            "import: no verifiable launch command for {named}: an untrusted (XWayland) window is trusted only through a root-owned launcher. Install a .desktop for it in /usr/share/applications (one under ~/.local/share is not trusted for such a window)."
+        ),
+        Unsupported::NoProcess => {
+            format!("import: the compositor reports no process for the window {named}")
+        }
+        Unsupported::SpecialWorkspace => format!(
+            "import: {named} is on a special workspace; a pin names workspace 1 or higher"
+        ),
+    }
+}
+
+/// The window [`Target::Class`] pins, as an index into `observed`, moved to
+/// `workspace`: its window there (one without a pin first), else its first
+/// window elsewhere, else one added for the class with no window open.
+fn pick_of_class(
+    env: &Env,
+    index: &DesktopIndex,
+    pins: &[PinAt<'_>],
+    observed: &mut Vec<Option<Observed>>,
+    class: &str,
+    workspace: u32,
+) -> Result<usize, String> {
+    if workspace < 1 {
+        return Err("import requires --workspace N (N>=1)".into());
+    }
+    let ws = i64::from(workspace);
+    let stand = standings(
+        pins,
+        &observed.iter().map(Option::as_ref).collect::<Vec<_>>(),
+    );
+    let of_class: Vec<(usize, i64)> = observed
+        .iter()
+        .enumerate()
+        .filter_map(|(i, o)| {
+            o.as_ref()
+                .filter(|o| o.window.class.eq_ignore_ascii_case(class))
+                .map(|o| (i, o.window.workspace))
+        })
+        .collect();
+    let here = || of_class.iter().filter(|&&(_, w)| w == ws).map(|&(i, _)| i);
+    let pick = here()
+        .find(|&i| stand.get(root_of(&stand, i)) == Some(&Standing::New))
+        .or_else(|| here().next())
+        .or_else(|| of_class.first().map(|&(i, _)| i));
+    let pick = if let Some(i) = pick {
+        i
+    } else {
+        let capture = capture_resolve(&env.proc, index, class, 0, Some(true), false);
+        let label = capture_label(index, &capture);
+        observed.push(Some(Observed {
+            window: Window {
+                address: String::new(),
+                pid: None,
+                class: capture.class.clone(),
+                workspace: ws,
+                floating: None,
+                xwayland: None,
+                monitor: None,
+                title: String::new(),
+            },
+            capture,
+            label,
+        }));
+        observed.len() - 1
+    };
+    if let Some(Some(o)) = observed.get_mut(pick) {
+        o.window.workspace = ws;
+    }
+    Ok(pick)
 }
 
 /// `set-exec --class ID --exec-stdin`: give a stored pin a command the user

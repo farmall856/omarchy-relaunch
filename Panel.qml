@@ -206,6 +206,20 @@ Panel {
     return groups
   }
 
+  // What a not-in-relaunch row says beside its name: why it cannot be added,
+  // or that it runs what the window above it runs.
+  function windowNote(row) {
+    var why = {
+      "no-process": "unsupported: no process reported for this window",
+      "no-command": "unsupported: no verifiable launch command",
+      "special-workspace": "unsupported: on a special workspace",
+      "entry-limit": "unsupported: Relaunch is at its entry limit"
+    }
+    if (row.state === "unsupported") return "  ·  " + (why[row.reason] || "unsupported")
+    if (row.sameAs) return "  ·  same command as the window above"
+    return ""
+  }
+
   function open() {
     root.confirmRemove = false
     root.controller.show()
@@ -1535,9 +1549,11 @@ Panel {
                       anchors.right: winActions.left
                       anchors.rightMargin: Style.space(6)
                       anchors.verticalCenter: parent.verticalCenter
-                      text: "ws " + winRow.modelData.workspace + "  ·  " + winRow.modelData.label
+                      text: "ws " + winRow.modelData.workspace + "  ·  " + (winRow.modelData.label || winRow.modelData.windowClass || "(no name)")
+                        + root.windowNote(winRow.modelData)
                       elide: Text.ElideRight
                       color: root.ink
+                      opacity: winRow.modelData.state === "addable" ? 1 : 0.65
                       font.family: root.bar ? root.bar.fontFamily : Style.font.family
                       font.pixelSize: Style.font.bodySmall
                     }
@@ -1549,6 +1565,7 @@ Panel {
                       spacing: Style.space(6)
 
                       IconChip {
+                        visible: winRow.modelData.state === "addable"
                         glyph: "+"
                         glyphSize: Style.font.body
                         // Added where it already is. Workspace is an integer
@@ -1558,8 +1575,7 @@ Panel {
                         // chip on the relaunch rows.
                         hint: "Add to relaunch on workspace " + winRow.modelData.workspace
                         onClicked: root.txn.start([
-                          "import", "--class", winRow.modelData.class,
-                          "--workspace", String(winRow.modelData.workspace), "--json"
+                          "import", "--address", winRow.modelData.address, "--json"
                         ], "", "Preparing…", "Added and authorized.", "", {
                           what: "Add " + winRow.modelData.label,
                           nothingText: "nothing to add. It is already pinned there."

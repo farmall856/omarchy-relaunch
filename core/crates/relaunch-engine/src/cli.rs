@@ -216,6 +216,7 @@ fn command_value(cmd: &str, opt: &str) -> Option<&'static str> {
     match (cmd, opt) {
         ("import" | "set-exec" | "drop", "class") => Some("class"),
         ("import", "workspace") => Some("workspace"),
+        ("import", "address") => Some("address"),
         ("set-delays", "pre") => Some("pre"),
         ("set-delays", "post") => Some("post"),
         _ => None,
@@ -230,6 +231,11 @@ fn edit(
     opts: &Opts,
 ) -> Result<serde_json::Value, String> {
     ctx.json = true;
+    if cmd == "import" {
+        if let Some(address) = opts.value("address").filter(|a| !a.is_empty()) {
+            return crate::edit::import(env, crate::edit::Target::Address(address));
+        }
+    }
     let class = opts
         .value("class")
         .filter(|c| !c.is_empty())
@@ -240,7 +246,7 @@ fn edit(
                 .value("workspace")
                 .and_then(crate::host::parse_pid)
                 .ok_or("import requires --workspace N (N>=1)")?;
-            crate::edit::import(env, class, ws)
+            crate::edit::import(env, crate::edit::Target::Class(class, ws))
         }
         "set-exec" => {
             if !opts.flags.contains(&"exec-stdin") {

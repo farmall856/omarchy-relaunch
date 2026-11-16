@@ -93,3 +93,10 @@ DLM suite:fg:command:capture
 DLM suite:fg:shell:capture
 DGS capture:DbusApp
 DGS propose
+DINV list
+DINV list-signed
+DINV boot-skip-json-signed
+DINV boot-skip
+DINV boot-disable
+DINV boot-enable
+DINV reload

@@ -301,6 +301,48 @@ jq -c '{v: 2, signed: ({v: 2, uid: 1000, user: "u", gen: 1} + (.proposalJson | f
 AGAIN="$(term_propose)"
 [[ "$(jq -c '.proposalJson | fromjson' <<<"$AGAIN")" == "$(jq -c '.proposalJson | fromjson' <<<"$TERMS")" ]] \
   || fail "re-capturing unchanged terminals must propose the signed list unchanged: $AGAIN"
+
+# The panel's "not in Relaunch" list and the pins partition the open windows:
+# each window is a pin's window or a row, exactly once, whatever pins its class
+# has elsewhere (the 2026-11-15 report: btop in a foot on 9, foots pinned on
+# 6). A fourth foot on 6 runs a command of its own; one window is on a special
+# workspace and one has no process.
+OPEN="$WORKDIR/open-clients.json"
+jq -c '. + [
+  {"address":"0x20","pid":920,"initialClass":"foot","workspace":{"id":9},"xwayland":false},
+  {"address":"0x21","pid":921,"initialClass":"foot","workspace":{"id":6},"xwayland":false},
+  {"address":"0x22","pid":922,"initialClass":"Scratch","workspace":{"id":-98},"xwayland":false},
+  {"address":"0x23","initialClass":"","workspace":{"id":4},"xwayland":false}
+]' "$PROPC" >"$OPEN"
+printf '%s\0' foot -e btop >"$CAPNS/920"
+printf '%s\0' foot -e btm >"$CAPNS/921"
+printf '%s\0' /opt/bin/scratch >"$CAPNS/922"
+open_run() {
+  FAKE_CLIENTS="$OPEN" RELAUNCH_CONFIG_DIR="$WORKDIR/terminals" \
+    RELAUNCH_CMDLINE_DIR="$CAPNS" RELAUNCH_DATA_DIRS="$WORKDIR/capdata" "$RELAUNCH" "$@"
+}
+LISTED="$(open_run list --json)"
+jq -e --slurpfile open "$OPEN" '
+  ([.rows[] | select(.kind == "relaunch") | .windows[]] + [.rows[] | select(.kind == "running") | .address] | sort)
+    == ([$open[0][].address] | sort)
+' >/dev/null <<<"$LISTED" || fail "every open window must be a pin's or a row exactly once: $LISTED"
+jq -e '[.rows[] | select(.kind == "running" and .address == "0x20")][0]
+       | .state == "addable" and .reason == null and .exec == "foot -e btop"' \
+  >/dev/null <<<"$LISTED" || fail "btop in a foot must be addable beside foot pins elsewhere: $LISTED"
+jq -e '[.rows[] | select(.kind == "running")] | map({(.address): [.state, .reason]}) | add
+       | keys == ["0x20", "0x21", "0x22", "0x23"]
+         and .["0x21"] == ["addable", null] and .["0x22"] == ["unsupported", "special-workspace"]
+         and .["0x23"] == ["unsupported", "no-process"]' \
+  >/dev/null <<<"$LISTED" || fail "row states: $LISTED"
+# + adds the window in its row: the fourth foot on 6, not the pinned ones there.
+ADDED="$(open_run import --address 0x21 --json)"
+jq -e --argjson before "$(jq -c '.proposalJson | fromjson | .entries' <<<"$AGAIN")" '
+  (.proposalJson | fromjson | .entries) as $after
+  | ($after | length) == ($before | length) + 1
+  and ([$after[] | select(.workspace == 6) | .exec] | sort == ["/usr/bin/foot", "foot -e btm", "foot -e cliamp", "foot -e htop"])
+' >/dev/null <<<"$ADDED" || fail "import --address must add exactly that window: $ADDED"
+open_run import --address 0x22 --json >/dev/null 2>&1 && fail "a special-workspace window cannot be imported"
+open_run import --address 0xdead --json >/dev/null 2>&1 && fail "import of a window that is not open must fail"
 fi
 
 printf 'ok %s\n' "$(basename "$0")"
