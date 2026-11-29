@@ -17,12 +17,16 @@ if [[ -d .git ]]; then
   echo "git already initialised here."
 else
   git init -b main
-  git add .
+  # Named, never `git add .`: the commands printed below publish this commit.
+  git add -- .github .gitignore AGENTS.md BarWidget.qml CLAUDE.md CoreInstall.js \
+    LICENSE LICENSES LastBoot.js Overlay.qml Panel.qml README.md \
+    THIRD-PARTY-NOTICES.md TxnLifecycle.js core docs git-init.sh install.sh \
+    manifest.json packaging relaunch tests
   git commit -m "Relaunch: initial Omarchy Quattro bar-widget plugin
 
 Save the current app->workspace layout and relaunch apps into the right
-workspaces after a reboot or crash. QML bar widget + bash/jq engine that
-generates a Hyprland windowrule/exec-once snippet."
+workspaces after a reboot or crash. QML bar widget and panel, with a Rust
+engine, a polkit-gated signing service and a login-time launcher in core/."
   echo "initial commit created."
 fi
 

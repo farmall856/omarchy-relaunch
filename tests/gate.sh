@@ -120,7 +120,8 @@ step "the boot tools pin, and the script that installs only what it pins"
 "$ROOT/tests/boot-tools-test.sh"
 unpinned="$(grep -nE '^[[:space:]]*-?[[:space:]]*uses:' "$ROOT/.github/workflows/release.yml" | { grep -vE 'uses: [^@[:space:]]+@[0-9a-f]{40}( |$)' || true; })"
 [[ -z "$unpinned" ]] || { printf 'release.yml: an action not pinned by commit:\n%s\n' "$unpinned" >&2; exit 1; }
-printf '    release.yml: every action pinned by commit\n'
+grep -qE '^[[:space:]]*container: [^@[:space:]]+@sha256:[0-9a-f]{64}$' "$ROOT/.github/workflows/release.yml" || { echo 'release.yml: the container is not pinned by digest' >&2; exit 1; }
+printf '    release.yml: every action pinned by commit, the container by digest\n'
 
 step "the root anchor loader (packaging/lua/anchor.lua), executed"
 "$ROOT/tests/anchor-lua-test.sh"

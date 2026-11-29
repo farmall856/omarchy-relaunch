@@ -13,14 +13,19 @@ permissions: {}
 jobs:
   package:
     runs-on: ubuntu-24.04
-    container: archlinux:base-devel
+    container: archlinux:base-devel@sha256:949ecb1661609ab7e8f6854ba03efd62792e7a796313738e94b040c095c20d91
     permissions:
       contents: write
       attestations: write
       id-token: write
     steps:
       - name: Build tools
-        run: pacman -Syu --noconfirm --needed git github-cli
+        # The pinned image ages: its keyring must be current before anything
+        # else is verified. Packages themselves are today's, so a rebuild is
+        # not byte-identical.
+        run: |
+          pacman -Sy --noconfirm archlinux-keyring
+          pacman -Su --noconfirm --needed git github-cli
 
       - name: Check out the tag
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -68,7 +73,13 @@ jobs:
         run: |
           set -euo pipefail
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+          # A published asset is pinned by checksum in every checkout: only a
+          # draft's may be replaced. A failed lookup never reaches --clobber.
+          draft="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)"
+          if [[ "$draft" == false ]]; then
+            echo "$GITHUB_REF_NAME is already published; its package is not replaced" >&2
+            exit 1
+          elif [[ "$draft" == true ]]; then
             gh release upload "$GITHUB_REF_NAME" "$FILE" --repo "$GITHUB_REPOSITORY" --clobber
           else
             gh release create "$GITHUB_REF_NAME" "$FILE" --repo "$GITHUB_REPOSITORY" --draft \
