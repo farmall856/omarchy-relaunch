@@ -69,6 +69,8 @@ or nothing.
   names in the entry list. Any new persisted field owes an answer to "where
   does the user see and manage this?" before it is added. Capture must be
   something the user initiated; no background sampling, no timers, no daemon.
+- *Note on the rule above, not part of its wording:* `relaunchd` starts on
+  demand, exits when idle and watches nothing.
 - **No speculative persistence.** Store nothing that no feature reads
   (`docs/decisions.md`).
 - **User control, privacy and predictability beat a more complete restore.**
