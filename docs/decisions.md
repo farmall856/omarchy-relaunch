@@ -15,6 +15,8 @@ Recorded as the user's, and kept with their subject:
 
 - A change lost between signing and saving is an accepted limit (2026-11-29):
   `docs/design/signing.md`.
+- A removal always goes through, and a change pending elsewhere goes stale
+  (2026-11-29): `docs/design/signing.md`.
 - The approval dialog shows a summary and a check code (2026-11-29):
   `docs/design/signing.md`.
 - Removal takes the user's part first, the shim can do it without the engine,

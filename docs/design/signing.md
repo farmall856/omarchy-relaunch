@@ -34,15 +34,17 @@ program block removals for as long as it liked.
 - **The approval dialog shows `relaunchd`'s words.** `diff::prompt` is one
   line of at most `MAX_PROMPT_BYTES`, because Omarchy's dialog shows one line
   and cuts the middle out of a longer one. The check code comes first; names
-  are shortened, quoted and escaped, `$` included (polkit expands `$(key)`);
-  commands never appear. The review's first line shows the same code. The
+  are shortened, quoted and escaped, `$` included (polkit expands `$(key)`),
+  and `<` and `&` (an agent may read markup). Names are dropped to fit, counts
+  never are, and commands never appear. The review's first line shows the same code. The
   panel is user-writable, so the code helps only a user who compares the two.
 - **Once a change is sent for signing, its result is always handled.** After
   Authorize, or once a reduce is sent, Cancel does not kill the helper. The
   panel starts no other change until `install-signed` has finished, and shows
   its failure as an error.
-- **`install-signed` installs only the committed generation**, when it can
-  read it, and holds a lock on the config directory throughout. It compares
+- **`install-signed` installs only the committed generation** and holds a lock
+  on the config directory throughout. If there is a store and it cannot read
+  the generation, it refuses; a sandboxed config directory has none. It compares
   with `public.json`, not with `config.json`: generations restart after a purge.
 - **`propose` and `list` write nothing.** Only `install-signed` creates
   launchers or deletes ones no pin names.
