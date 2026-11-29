@@ -35,5 +35,5 @@ cargo test
 cargo clippy --all-targets
 ```
 
-Dependencies are pinned to exact versions in the workspace `Cargo.toml` and will
-be vendored for the package build.
+`Cargo.lock` fixes every dependency's version, and the package build uses it
+unchanged (`--frozen`). Nothing is vendored.

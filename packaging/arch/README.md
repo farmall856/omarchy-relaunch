@@ -58,6 +58,7 @@ Verify an install:
     pacman -Ql omarchy-relaunch | grep -E 'relaunchd|anchor.lua|policy'
     /usr/lib/omarchy-relaunch/relaunch list   # the engine runs (no pins yet)
 
-Remove:
+Remove (this also deletes every user's signing key, in
+`/var/lib/omarchy-relaunch`; run `relaunch uninstall --yes` as each user first):
 
     sudo pacman -Rns omarchy-relaunch

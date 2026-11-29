@@ -114,10 +114,8 @@ check:
 - **Reinstall** installs the pinned version again
   (`packaging/boot-tools.sh reinstall`), for damaged files or a half-finished
   update. It asks first.
-- **Uninstall** removes the package (`sudo pacman -Rns omarchy-relaunch`)
-  after asking **Remove the boot tools?**. Your saved layout, your signing key
-  and the widget are kept, so installing again brings everything back; until
-  then nothing restores at login.
+
+To remove the package, see [Remove](#remove).
 
 From a checkout instead, `./install.sh` installs the plugin folder and wires
 the same login line. Install the boot tools first with
@@ -215,8 +213,8 @@ None of these flags needs a password: they can only launch less, never more.
 
 ### Boot tools
 
-The installed version and its **Check for updates** / **Update**,
-**Reinstall** and **Uninstall** buttons. See [Install](#install).
+The installed version and its **Check for updates** / **Update** and
+**Reinstall** buttons. See [Install](#install).
 
 ### Remove relaunch permanently
 
@@ -247,9 +245,11 @@ something only you can approve.
 - **You approve every expansion.** Capturing, adding a window, changing a
   launch command and changing the delays each open the **Authorize launch
   changes** card. **Authorize** then shows the system authentication prompt
-  (password or fingerprint) with one line: *Approve this change to your
-  Relaunch login config.* The card is the record of what you are approving;
-  the prompt only confirms it is you. The panel's hint says which click it
+  (password or fingerprint). Its one line starts with a check code, then
+  says how many apps will open and names up to two that are new or changed.
+  The root service writes that line, not the panel. The card's first line
+  shows the same code: if the two differ, cancel the prompt. The card has the
+  full change, commands included, under **Details**. The panel's hint says which click it
   belongs to (for example *Approve only if you just clicked Capture open
   windows.*); if you did not just do that, **Cancel**.
 - **Reducing needs no password.** **Remove**, **Skip next boot**, **Disable
@@ -269,10 +269,13 @@ something only you can approve.
   command running inside a terminal is captured only when it was started by
   your own host shell.
 - **Why the boot tools run as root.** The signing key lives in
-  `/var/lib/omarchy-relaunch/<uid>/` where only root can read it, so nothing
-  running as you, malicious or not, can sign a boot list. The service
-  (`relaunchd`) signs only after polkit has confirmed you, and the verifier and
-  its loader are root-owned so nothing running as you can replace them.
+  `/var/lib/omarchy-relaunch/<uid>/` where only root can read it. Nothing new
+  can be added to your boot list without one authentication by you, in a
+  prompt showing the service's own summary and check code. That cannot protect
+  you from approving a change you did not check. Changes that only remove or
+  turn off apps are signed without a prompt. The service is `relaunchd`. The
+  verifier and its loader are root-owned too, so nothing running as you can
+  replace them.
 - **Complete removal.** Every file Relaunch writes can be removed, and
   **Remove relaunch permanently** leaves Hyprland as it found it. See
   [Remove](#remove).
@@ -407,14 +410,13 @@ Root-owned: the signing key and public key in
 
 ## Remove
 
-Only the boot tools, keeping your layout and key: **Uninstall** in the panel's
-Boot tools section (see [Install](#install)).
-
-Everything: **Remove relaunch permanently**, then **Confirm removing
+**Remove relaunch permanently**, then **Confirm removing
 relaunch**, then the password prompt. That deletes your signing key and signed
 state, removes the line from `hyprland.lua`, `~/.config/omarchy-relaunch/`,
-and the plugin folder. The boot tools package stays; remove it with
-`sudo pacman -Rns omarchy-relaunch`. Your `autostart.lua` is not touched,
+and the plugin folder. If pacman installed the boot tools, a terminal then
+asks whether to remove that package too. Removing the package deletes the
+Relaunch signing keys of **every** user of the computer; updating it does not.
+Your `autostart.lua` is not touched,
 because Relaunch never wrote to it.
 
 Complete removal is the one thing Relaunch promises unconditionally: every file
@@ -426,6 +428,11 @@ Or from a terminal:
 ```sh
 relaunch uninstall --yes
 ```
+
+If the package was removed first, the same command still removes your files
+and the line in `hyprland.lua`. Each other user who set up Relaunch keeps their
+own files and that line until they run it too. Without the package, the line
+does nothing.
 
 `omarchy plugin remove io.github.laytonf.relaunch --yes` removes only the
 plugin folder; it does not take out the login line, the config or the key.

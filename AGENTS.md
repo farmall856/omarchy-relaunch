@@ -1,78 +1,102 @@
 # Relaunch
 
-Omarchy Quattro bar widget that snapshots the current app→workspace layout
-and writes Hyprland Lua pins so those apps come back on the same workspaces
-after a reboot or crash.
+Omarchy Quattro bar widget that captures the current app→workspace layout and
+brings those apps back on the same workspaces after a reboot or crash. The
+user reviews and approves the list, and only a signed list ever launches.
 
 This folder is the source tree. The public repo is
 `github.com/farmall856/omarchy-relaunch`; plugin id is
 `io.github.laytonf.relaunch`. Do not rename the id without updating
 `manifest.json`, QML `moduleName`, `install.sh`, and `git-init.sh`.
 
+
 ## Architecture
 
-No daemon. Save inventories windows; `relaunch boot` launches the list. The
-boot hook and the workspace pins live in two files Relaunch owns outright:
-`relaunch.lua` is a stable loader that registers the hook, `rules.lua` holds
-the generated `o.window` pins. **Relaunch never writes the user's
-`autostart.lua`.** Not automatically, not on request, not with a
-confirmation. It reads it once, for the inventory, and that is all.
+There is no background recorder. `relaunchd` starts on demand over D-Bus and
+exits when idle; it watches nothing.
 
-| Piece | Role |
-|---|---|
-| `BarWidget.qml` | Bar button. Follows the `omarchy.clock` popup contract. |
-| `Panel.qml` | Popup UI. Shells out to `relaunch`; never calls `hyprctl` itself. |
-| `Overlay.qml` | Fullscreen last-boot log. Same Item/open/close contract as `omarchy.emojis`. |
-| `relaunch` | bash + jq CLI. Inventory, list edits, boot policy, rule generation. |
-| `manifest.json` | Omarchy plugin schema v1, `kinds: ["bar-widget", "overlay"]`. |
+| Piece | Runs as | Role |
+|---|---|---|
+| `BarWidget.qml`, `Panel.qml`, `Overlay.qml` | user | Bar button, popup, last-boot log. They run the programs below and never call `hyprctl`. |
+| `TxnLifecycle.js`, `CoreInstall.js`, `LastBoot.js` | user | Panel logic without QML, so `node --test` runs it: one change to the list, the boot tools' install and setup, the boot notice. |
+| `relaunch` (repo root) | user | Shim: runs `/usr/lib/omarchy-relaunch/relaunch`. Without that engine it can only do `uninstall --yes`. |
+| `core/crates/relaunch-engine` | user | The `relaunch` engine: list, capture, edits, installing a signed list, boot flags, hooks, uninstall. It signs nothing. |
+| `core/crates/relaunchctl` | user | One change per process, between the panel (stdin/stdout) and `relaunchd`. |
+| `core/crates/relaunchd` | **root** | The signing service. Parses, validates, diffs and signs a user's list. It opens no path a caller names, writes in no home directory and launches nothing. |
+| `core/crates/relaunch-anchor` | user (root-owned file) | At login: verifies `config.json`, then launches and places each entry. |
+| `relaunch-core`, `-desktop`, `-shell`, `-sys` | — | Shared: signed format, `.desktop` parsing, quoting, bounded file I/O. |
+| `tests/oracle/relaunch` | — | The retired bash engine. Only the differential tests use it. |
 
-Runtime files (user-owned, never commit):
+A change that can start something new:
 
-- `~/.config/omarchy-relaunch/config.json` — entries and `skipOnce`
-- `~/.config/omarchy-relaunch/overrides.json` — user `class → exec` exceptions (starts empty)
-- `~/.config/omarchy-relaunch/relaunch.lua` — owned loader; registers the boot hook, then loads the rules
-- `~/.config/omarchy-relaunch/rules.lua` — generated `o.window` pins
-- `~/.config/omarchy-relaunch/disabled` / `skip-once` — boot flags (skip is also in config.json so Save cannot drop it)
-- `~/.config/omarchy-relaunch/last-boot.log` / `last-boot.json` — last `relaunch boot` diagnostic
-- `~/.config/omarchy-relaunch/last-session.json` — window snapshot, written
-  only by `relaunch snapshot`, which the user runs by hand
-- `~/.config/omarchy/plugins/io.github.laytonf.relaunch/` — installed QML copy
+1. `relaunch propose` (or `import`, `set-exec`, `set-delays`) prints a proposal
+   built on the installed `config.json`. It writes nothing.
+2. The panel gives it to `relaunchctl commit`, which calls `Prepare`.
+   `relaunchd` returns its own summary and diff, and the panel shows them.
+3. On **Authorize**, polkit asks for the user's password or fingerprint
+   (`auth_self`, never cached). The dialog's one line is `relaunchd`'s: the
+   check code the review also shows, then a short form of the change.
+4. `relaunchd` signs, advances the generation, and returns the document.
+   `relaunch install-signed` writes the launchers, then `config.json`.
 
-Do not generate `relaunch.conf` / `windowrulev2`. Pins are Lua only.
-`ensure_hooks` and `write_generated` delete a leftover `relaunch.conf` and
-any `source = …/relaunch.conf` line in `hyprland.conf`.
+A change that can only start less (`relaunchctl reduce`) needs no prompt. It
+is refused if it changes nothing, or while another connection's change is open.
 
-`install.sh` copies the engine and plugin files, then runs `ensure-hooks`
-(the guarded `dofile(.../relaunch.lua)` in `hyprland.lua`, which is the only
-line Relaunch writes outside its own config dir). It does not touch
-`hyprland.conf` or `autostart.lua` — not to install, not to clean up, not to
-adopt a hand-written `relaunch boot` line. `autostart.lua` is read for the
-startup inventory and written by nothing: `autostart_path` has exactly one
-caller, `scan_startup`, and that caller only reads.
+At login `hyprland.lua` runs the root-owned `anchor.lua`, which accepts one
+thing from `relaunch-anchor emit-lua`: the registration of
+`relaunch-anchor boot`. Boot verifies the list again (signature, uid, user and
+**exact** generation), checks each launcher file's SHA-256, starts each as argv
+through `uwsm-app` with no shell of its own, and moves each new window to its
+workspace. A list that does not verify launches nothing.
+
+Root-owned state, never in the repo: `/var/lib/omarchy-relaunch/<uid>/` holds
+the user's private signing key (readable only by root) and `public.json` (world
+readable: public key, generation). **It does not hold the list.** Removing the
+package deletes all of `/var/lib/omarchy-relaunch`; an upgrade does not.
+
+Per-user files, never committed, in `~/.config/omarchy-relaunch/`:
+
+- `config.json` — the signed list; `launchers/` — each pin's `.desktop` file
+- `overrides.json` — user `class → exec` exceptions (starts empty)
+- `disabled`, `skip-once` — boot flags
+- `last-boot.json`, `last-boot.log` — the last login's report
+- `last-session.json` — written only by `relaunch snapshot`, run by hand
+- `rules.lua` — an inspection copy; nothing loads it
+
+Outside it: the plugin in `~/.config/omarchy/plugins/io.github.laytonf.relaunch/`,
+the shim in `~/.local/bin/relaunch`, and one marked line in `hyprland.lua`
+(`pcall(dofile, "/usr/share/omarchy-relaunch/anchor.lua")`). The panel and
+`install.sh` write that line with `ensure-hooks`; `list` does not. If it is
+missing, the panel shows **Finish setup**.
 
 ## Engine CLI
 
 ```
-relaunch save [--json]                 # capture running layout
-relaunch generate [--json]             # rebuild rules
-relaunch list [--json]                 # entries + startup inventory + rows + boot
-relaunch reload
-relaunch boot                          # registered by the owned loader
+relaunch list [--json]                 # entries, rows, startup inventory, boot, outOfDate
+relaunch propose [--merge | --restore] # a proposal, JSON only; signs and writes nothing
+relaunch import --address ADDR         # a proposal adding one open window
 relaunch import --class CLASS --workspace N
-relaunch set-exec --class CLASS --exec CMD | --exec-stdin   # the panel uses --exec-stdin
-relaunch drop --class CLASS
+relaunch set-exec --class ID --exec-stdin
+relaunch set-delays --pre MS --post MS
+relaunch drop --class ID               # a reduce request
+relaunch install-signed [--json]       # a signed document on stdin
 relaunch boot-skip | boot-disable | boot-enable
+relaunch ensure-hooks --anchor         # write or repair the hyprland.lua line
 relaunch last-boot [--json] [--open]
-relaunch snapshot                      # layout now, for shutdown/boot diffs
+relaunch snapshot
 relaunch last-session [--json] [--diff]
-relaunch uninstall --yes
+relaunch reload
+relaunch uninstall --yes [--json]
 ```
 
-`--json` is the widget contract. Keep `ok`, `error`, `added`, `updated`,
-`entries`, `rows`, `startup`, `boot`, `snippetPath`, `configPath` stable.
-`Panel.qml` parses that object. A row's `kind` is exactly one of `relaunch`,
-`startup` or `running`. There is no `both`: a startup line is listed whether
-or not an entry resembles it, so an app on both lists appears on both.
+`save` and `generate` are retired and say so. `__`-prefixed probes exist only
+in a build with the `fixtures` feature.
+
+`list --json` is the widget contract; keep its fields stable. A row's `kind` is
+exactly one of `relaunch`, `startup` or `running`. There is no `both`: an app
+on both lists appears on both. Edits reply with `kind: "commit"` (`base`,
+`proposalJson`) or `kind: "reduce"` (`reduceJson`), which the panel forwards
+unparsed.
 
 ## What Relaunch promises
 
@@ -107,6 +131,26 @@ bookkeeping, check it against the four statements above. If it exists to cope wi
 application or a hand-edited config, it is almost certainly over-built. Propose the smaller thing,
 or nothing.
 
+## Known limit: a change can be lost between signing and saving
+
+**Decided by the user; do not reopen it in a review.** `relaunchd` does not
+keep the signed list. It returns the list once, and only `install-signed`
+saves it. If the panel, its helper or the session dies in between, that change
+is gone and `config.json` is one generation behind, so nothing launches at
+login. `list` reports `outOfDate`, the panel says the change was lost, and
+**Restore last saved list** (`propose --restore`) signs the list on disk again
+as a new generation. Its review shows every app as added, because `relaunchd`
+treats a base older than its current generation as empty.
+
+Until it is restored, the engine refuses edits built on the old list; Capture
+is allowed, because it replaces the list. One narrow race remains: a crash, then
+a new edit that passes that check, then the approval of the interrupted change
+arriving. The edit then signs over that change with no alert. It needs
+`relaunchd` to notice the dead helper only after the shell has restarted.
+
+Storing the list as root, and having `relaunchd` refuse an old base, were both
+put to the user, who set them aside.
+
 ## Invariants
 
 - **Stored data must be visible and manageable by the user.** Everything
@@ -123,52 +167,42 @@ or nothing.
   feature that trades user control, privacy or predictability for more
   complete restoration loses that trade. Degrade gracefully instead of
   reaching for more data.
-- One entry per window class. Capture keeps the first seen (lowest workspace).
-  A `class:^(brave-browser)$` rule sends every Brave window to that workspace.
+- **Nothing unsigned launches, and only `relaunchd` signs.** The caller's uid
+  comes from D-Bus, never from an argument. An expanding change or a purge
+  needs a fresh `auth_self`.
+- **The approval dialog shows `relaunchd`'s words.** `diff::prompt` is one
+  line of at most `MAX_PROMPT_BYTES`, because Omarchy's dialog shows one line
+  and cuts the middle out of a longer one. The check code comes first; names
+  are shortened, quoted and escaped, `$` included (polkit expands `$(key)`);
+  commands never appear. The review's first line shows the same code. The
+  panel is user-writable, so the code helps only a user who compares the two.
+- **Once a change is sent for signing, its result is always handled.** After
+  Authorize, or once a reduce is sent, Cancel does not kill the helper. The
+  panel starts no other change until `install-signed` has finished, and shows
+  its failure as an error.
+- **`install-signed` installs only the committed generation**, when it can
+  read it, and holds a lock on the config directory throughout. It compares
+  with `public.json`, not with `config.json`: generations restart after a purge.
+- **`propose` and `list` write nothing.** Only `install-signed` creates
+  launchers or deletes ones no pin names.
+- A pin is one command, per window class, per workspace, with a stable
+  `relauncher-<id>`. Windows identical in all three are one pin. The id, never
+  the label, is the key.
 - Match `initialClass`, not `class`. Brave/Electron mutate class after launch.
-- A terminal hosting another command (`foot -e cmd`, `omarchy-launch-terminal cmd`)
-  is identified by that command, and relaunched with
-  `xdg-terminal-exec --app-id=<cmd> -e <cmd...>` so Hyprland gets a distinct
-  class. Do not special-case individual wrappers like herdr.
-- Hosted argv keeps its argument boundaries. `/proc` reports Omarchy's Disk
-  Usage as `foot --app-id=TUI.float -e bash -c 'dua i /'`, where `dua i /` is
-  one argument. Quote each element (`printf %q`) instead of joining with
-  `"${argv[*]}"`; boot runs the string through `bash -c`, so a flattened join
-  re-splits and runs `dua` bare — it prints and exits before the pin applies.
-  Keep the `-e`: `xdg-terminal-exec` accepts it as the explicit end of options.
-- Never carry an exec string through jq's `@tsv`. It escapes backslashes, and
-  a shell-quoted hosted command legitimately contains them; doubling them
-  breaks the launch. Use `join("\u001f")` with `IFS=$'\037'`.
-- Launch commands: `terminal` → `overrides.json` → `.desktop` (via
-  `gio launch <file>`, user `~/.local/share/applications` first, then
-  `$XDG_DATA_DIRS`) → cmdline → lowercased class (`guess`).
-  `overrides.json` starts empty and only grows when the user saves a
-  command. `--json` includes `execSource`, `execOk`, `unverified`, and
-  `warnings`.
-- Entries carry a `label`: a human-readable display name, resolved at
-  `save`/`import` time and stored, never resolved at `list` time. Recomputed
-  on recapture so it self-heals; it is not a user field, so a hand-edited
-  label is replaced. Tiers, in order: an exec of the exact shape
-  `gio launch <file>.desktop` reads `Name=` from that file **whatever
-  `execSource` says** — this used to be gated on `execSource == desktop-file`,
-  and because editing a launch command in the panel changes the source and not
-  the command, `set-exec` relabelled Signal as "gio", the leaf of its own
-  launcher; then `terminal` takes the leaf command and looks for a `.desktop`
-  whose Exec is a terminal wrap running that leaf (Omarchy's
-  `Disk Usage.desktop` maps `dua` → "Disk Usage"), else uses the leaf;
-  anything else uses the leaf of the exec; the fallback is `class`.
-  **`class` remains the identity and the only lookup key.** The label must
-  never key anything and never reaches the generated pins. That is the only
-  reason this reverse `.desktop` lookup is acceptable here after being
-  rejected for resolving launch commands: a wrong label is cosmetic, a wrong
-  exec is not. Ungating the `gio launch` tier does not widen that hole —
-  there is no search and nothing to disambiguate, the exec states which file
-  to read, and a missing or mistyped path falls through to the leaf.
-- Unquote a stored exec before reading a leaf from it. It is `printf %q`
-  output, so `bash -c dua\ i\ /` holds `dua i /` as one argument, and naive
-  tokenizing yields the leaf `dua\`, which matches nothing. `unquote_argv`
-  does this without `eval`, which would run command substitution in a string
-  the user can edit in `overrides.json`.
+- **Commands are argv.** Each launcher's `Exec` is parsed and run as argv.
+  Quote each element; never join an argv with spaces, or `bash -c 'dua i /'`
+  becomes `dua` with no arguments. A typed command that needs a shell
+  (expansion, `~`, braces, globs, operators) is stored as `bash -c <text>`;
+  plain words are stored as argv.
+- A terminal's foreground command is captured with it. Do not special-case
+  wrappers or name applications. If the terminal's children have different
+  foreground groups (several windows or tabs in one process), nothing says
+  which belongs to the window, so it is not looked inside.
+- A command line that is not UTF-8 is never altered, and its parent's is never
+  used instead. A working directory is captured only if it exists; if it has
+  gone by login, the app starts without it.
+- Boot never starts Relaunch itself. The test is whether the command runs
+  Relaunch, not whether it mentions it, and a refused entry is in the boot log.
 - **Omarchy web apps are the one sanctioned reverse `.desktop` lookup for a
   launch command.** Chromium encodes an `--app=<url>` window class as
   `brave-<host>_<path with / as _>-Default`, which no `StartupWMClass`,
@@ -203,9 +237,6 @@ or nothing.
   nothing, so it is gone: entries and startup lines are listed independently,
   and an app on both lists simply appears on both. Both fields are read as
   unknown keys in an old config and dropped by the next write.
-- A synthesized `--app-id=<class>` goes through `quote_argv` like the inner
-  argv. Boot runs the whole string through `bash -c`, so an app id containing
-  a space would split and one containing a metacharacter would execute.
 - Web-app identity follows `GURL::host()`/`GURL::path()`: userinfo and port
   excluded, dot segments removed by a literal transcription of RFC 3986
   5.2.4. A segment-stack approximation is **not** equivalent — it drops empty
@@ -228,125 +259,27 @@ or nothing.
   matching rule anywhere. So `list` captures each window (`.desktop` index,
   `/proc`), but it still writes nothing. The panel's + imports by compositor
   address.
-- Recapture refreshes workspace and re-heals the exec. A `guess`/`cmdline`
-  fallback yields to any resolved value, and a `terminal` or `desktop-file`
-  exec is rewritten whenever live resolution disagrees with it — otherwise a
-  broken value written by an older engine is sticky forever and reinstalling
-  never repairs it. `overrides-table` is the only source the user typed, so it
-  is never healed away; `enabled` edits are always preserved.
-- Float/tile follows the live window, like workspace. Capture stores `float`
-  as a real boolean and recapture refreshes it — it is not a preserved user
-  edit. Generated rules must say which they want: `float = true` when true,
-  `tile = true` when false, **plus `tag = "-floating-window"` for a tiled
-  entry**. `tile = true` alone is not enough: a direct per-class float rule is
-  overridden by a later `tile = true`, but a tag-driven one is not, so a
-  tagged class comes back floating at 875×600 with the tile rule present.
-  Verified on hardware. Silence is not neutral either, because
-  `default/hypr/apps/system.lua` tags `TUI.float` (and friends)
-  `+floating-window`, so an unqualified pin lets a tiled window come back
-  floating at 875×600. `tile` is a first-class rule; Omarchy uses it in
-  `default/hypr/apps/browser.lua`. A genuinely absent `float` means
-  "unknown" — a legacy entry, or one added by `import` with no window to
-  read — and emits neither rule. `relaunch.lua` is loaded from
-  `hyprland.lua` after the Omarchy defaults, so these rules win.
-  Per-window geometry (center, size) is out of scope: it is not per-class.
+- Float/tile follows the live window, like workspace. An absent `float` means
+  "unknown" and changes nothing.
+- Placement is launch-and-move: boot moves only windows that were not there
+  before. There are no window rules, so a window opened later is not affected.
+  The waits are bounded; nothing keeps watching after boot.
+- Key derivation folds **ASCII only**, whatever the locale. Anything else can
+  collapse distinct `.desktop` keys.
 - Skip special/negative workspaces (`Workspace.ID < 1`) and empty classes.
-- Regex-escape class names in generated `o.window` lines, then Lua-escape
-  backslashes so dotted classes (`org.omarchy.agent`) are valid Lua strings.
-- Boot placement has three outcomes, not two: `landed`, `misplaced` (a window
-  exists on another workspace) and `pending` (no window of that class yet).
-  Only `misplaced` is a restore failure. A single immediate sample cannot
-  tell the last two apart — LibreOffice and Chromium web apps take tens of
-  seconds to map a window, and both were reported `MISPLACED` after restoring
-  correctly. `verify_launches` re-samples only the still-pending entries,
-  bounded by `RELAUNCH_VERIFY_DEADLINE` / `RELAUNCH_VERIFY_INTERVAL`; this
-  runs at boot, so it is a bounded loop, never a watcher. `placed` stays in
-  the JSON and is true only for `landed`.
-- The `.desktop` index must be warmed in the shell that owns the loop.
-  `resolve_launch` runs inside `$(...)`, and a subshell gets a *copy* of
-  `_desktop_indexed` and the index arrays, so a cold parent rebuilds the
-  whole index once per window and throws it away. That alone was 1.7s of a
-  2.2s save.
-- Key derivation folds **ASCII only**, under `LC_ALL=C`. `${v,,}` is
-  locale-aware Unicode folding while the `tr '[:upper:]' '[:lower:]'` it
-  replaced was byte-wise, so under a UTF-8 locale they disagree on any
-  multibyte capital — a changed key can collapse formerly distinct entries in
-  `DESKTOP_EXEC_BY_*` and let the first-indexed launcher win. The suite pins
-  non-ASCII inputs, and pins that the result does not vary with the caller's
-  locale.
 - Strip `\r` before anything else when parsing a `.desktop` file. Matching a
   section header first means `[Desktop Entry]\r` matches nothing and a CRLF
   file contributes no `Exec`, `Name` or `StartupWMClass`. For a web app that
   is worse than losing the file: it still claims its desktop id and registers
   no launcher, masking a valid lower-priority one.
-- Key derivation and the indexing hot path use bash builtins, not
-  `printf | tr | tr`, `basename` or `$(...)` around pure-builtin helpers. A
-  command substitution forks even when the callee forks nothing, and these
-  run per key per `.desktop` file. `save` went from 16.5s to 0.5s on a
-  93-file machine; the suite pins `normalize_desktop_key` output so a rewrite
-  cannot silently change which file a class resolves to.
-- **Never rename onto a user-facing path without resolving symlinks first.**
-  A rename replaces whatever sits at the destination, so writing over a
-  symlinked `hyprland.lua`, `autostart.lua` or `config.json` destroys the
-  link and silently disconnects a dotfiles-managed file. `[[ -f ]]` follows
-  the link, so nothing catches it. `resolve_write_target_into` resolves the
-  chain and the write lands on the target; the `[[ -L ]]` test is a builtin,
-  so the ordinary case costs nothing. A dangling link writes through to its
-  named target; an unresolvable one is a hard error, never a silent
-  replacement. Shell redirection (`>`, `>>`) preserves an existing symlink,
-  so only `mv` destroys one — but redirection still *fails* when the target's
-  parent directory is absent, which is why `ensure_file_with` exists and
-  creates the resolved target's parent first. Temp files go **beside the resolved target**, never `mktemp`
-  in `/tmp`, or the move is cross-filesystem and not atomic either.
-- **File modes: preserved for the user's files, enforced for ours.** These
-  read as contradictory until you split them by owner. `rewrite_through_link`
-  writes `hyprland.lua`, `autostart.lua` and `hyprland.conf` — the user's
-  files — and copies the destination's mode onto the temp with
-  `chmod --reference`, because a rename does not carry it and a `0444` file
-  would come back `0644`. `atomic_write` and `ensure_file_with` write only
-  Relaunch's own files, all under the config directory, and those are
-  **0600 regardless of what was there before** (`0700` on the directory).
-  Preserving there would mean an install predating this kept `0644` forever,
-  since nothing else revisits the bits. They are created private, never
-  created wide and tightened after: the temp file is renamed into place, so
-  its mode becomes the final mode, and a file that exists even briefly at
-  `0644` is a file that could be read. `tighten_config_dir` fixes older
-  installs on the next `ensure_hooks` — one `stat` over the directory and its
-  contents, chmod only for what is wrong, because that runs on the
-  `list`/`save` path. The material is not hypothetical: `last-session.json`
-  stores window titles, which is the same sensitivity that got the snapshot
-  hook removed. Relaunch creates its own directory and everything in it and
-  never symlinks any of it; a user who symlinks our files is in an
-  unsupported configuration, and no symlink handling belongs on this path.
-- **`relaunch boot` runs `bash -c "$exec"`, and that is accepted, not a
-  defect.** Launching what the user chose is the entire product. Anything
-  able to write `config.json` as this user already has code execution at
-  their next login by a dozen easier routes, so no privilege boundary is
-  crossed and no sandbox belongs here. It is, however, exactly why
-  `config.json` and `overrides.json` refuse to load when they will not parse
-  rather than falling back to a default: a parse fallback is a silent edit to
-  the list of things this machine will execute at login.
-- **Relaunch owns two Lua files, and nothing writes the user's
-  `autostart.lua`** — no automatic path and no command. `relaunch.lua` is a stable loader that registers the
-  boot hook; `rules.lua` holds the generated `o.window` declarations, loaded
-  with `pcall`. The split is fault isolation: a malformed rules file loses
-  the pins without losing boot. Boot registration comes **before** the
-  disable/skip gate — gate it and a skipped session never registers the
-  handler that consumes skip-once, so skip becomes permanent. The command it registers is the **canonical engine path**
-  (`${PREFIX:-$HOME/.local}/bin/relaunch`), never `$SELF`: `$SELF` is whichever
-  copy is running, so the loader used to be re-pointed at a source checkout the
-  moment one ran `list`, and boot silently did nothing once that directory was
-  deleted. `$SELF` remains the *source* of the self-install, which now fires
-  only from the plugin copy. That path is **shell-quoted first**
-  (`printf %q`, because `hl.exec_cmd` word-splits the command) and the
-  resulting complete command is **then** Lua-escaped (because it sits in a
-  Lua string literal). One layer is not enough; a path with a space needs the
-  first and a path with a quote needs the second. `snippetPath` in the
-  `--json` contract names `rules.lua`, the generated file.
-- `ensure_hooks` order matters: install the loader and `rules.lua` first,
-  then point `hyprland.lua` at the loader. `list` calls it without
-  regenerating anything, so a bootstrap written before the file it sources
-  would source nothing.
+- **Never rename onto a user-facing path without resolving symlinks first**, or
+  a dotfiles-managed link is destroyed. Temp files go beside the resolved
+  target. Use the writers in `relaunch-sys`. Relaunch's own report files are
+  the exception: whatever is at their name is replaced, never followed.
+- **File modes: preserved for the user's files, enforced for ours** (files
+  0600, the config directory 0700). Ours are created private, never tightened
+  afterwards; `ensure-hooks` fixes older installs.
+- A `config.json` that does not parse is an error, never an empty list.
 - **`relaunch boot` has no once-guard.** There is no lock, no completion
   marker, no runtime-dir validation and no `--force`; boot simply runs. The
   guard existed to survive a second registration — a hand-written
@@ -358,24 +291,24 @@ or nothing.
 - **The engine never classifies Lua it did not write.** There is no migration
   of anything the user or another tool put in a config file, and no attempt to
   recognise one.
-- Uninstall removes our bootstrap from `hyprland.lua` by **exact match** on
-  the marker and on a hook line this script emits verbatim, so there is
-  nothing to classify. `hyprland_hook_line` is the line written today;
-  `hyprland_hook_lines_superseded` lists the ones released versions wrote, and
-  both `ensure_hooks` and uninstall match the whole set. That list is the one
-  place a released bootstrap is named: adding to it when the hook text changes
-  is what keeps clean removal unconditional and stops `ensure_hooks` appending
-  a second loader beside the first. An exact copy of a hook without the marker
-  is still removed — leaving it would keep Relaunch loading after uninstall,
-  and clean removal is the one guarantee. Teardown order is load-bearing: the
-  bootstrap, then the config dir, then the PATH copy, then the plugin copy —
-  the plugin folder holds the QML the panel is running from, so it goes last.
-- Do not add `_G.__relaunch_loaded`. If globals survive `hyprctl reload` it
-  would suppress reloading updated rules.
-- Persist with temp-file + rename (`config.json.tmp`, `relaunch.lua.tmp`,
-  `rules.lua.tmp`).
-- Everything runs as the user. No sudo, no IPC beyond `hyprctl` and the
-  `relaunch` script on `PATH`.
+- Uninstall removes our bootstrap from `hyprland.lua` by **exact match** on the
+  marker and on lines Relaunch has written. `hooks.rs` names every released
+  one: add to that list when the line changes. The rest of the file is kept
+  byte for byte.
+- **Removal order.** This user's part first: the purge (a failed purge removes
+  nothing), the bootstrap, the config directory, the shim, then the plugin,
+  which the panel runs from. Then the panel offers to remove the package. It
+  does not offer that alone, which would leave this user's files behind. If
+  the package went first, `relaunch uninstall --yes` still works through the
+  shim, whose teardown must match `hooks.rs`. Up to its `exec`, the shim reads
+  no environment; its teardown uses only `HOME` and `XDG_CONFIG_HOME`.
+- After the package is removed, other users keep their `pcall(dofile, …)` line
+  until they uninstall. It does nothing without the package.
+- The package's removal hook deletes `/var/lib/omarchy-relaunch` and does
+  nothing else; no other hook changes anything. Do not call `systemctl` there:
+  the marketplace's security check flags it.
+- Only `relaunchd` runs as root. The panel uses `sudo` only in a terminal the
+  user can see, to change the package.
 - **No speculative persistence.** If no defined feature consumes a field, it
   is not stored. `config.json` briefly carried a `windows` array recording
   every observed window, written on every save and read by nothing, kept only
@@ -388,18 +321,12 @@ or nothing.
   the invariants are not. This is the write-side counterpart to the rule
   above: do not store what nothing reads, and do not resolve at display time
   what should have been resolved at save time.
-- **Relaunch never writes `autostart.lua`.** It is read once, by
-  `scan_startup`, for the inventory. `autostart_path` has exactly one caller
-  and that caller only reads. There is no command, flag or confirmation that
-  edits it: `drop-startup`, `ignore` and `unignore` were deleted along with
-  the `ignored` list and `import --exec`, which wrote an override for a
-  command Relaunch never resolved. Relaunch makes app windows reappear in
-  their workspaces after a reboot or crash; it is not an autostart manager.
-  If something is an autostart app, Relaunch lists it and never manipulates
-  it. Adding any write path here is a scope change, not a feature.
+- **Relaunch never writes `autostart.lua`.** It is read for the startup
+  inventory and written by nothing: no command, flag or confirmation edits it.
+  Relaunch is not an autostart manager. Adding any write path here is a scope
+  change, not a feature.
 - Inventory only the user's `~/.config/hypr/autostart.lua`. Never list or
-  edit packaged Omarchy autostart. Hide any `relaunch` / `omarchy-relaunch`
-  hook from every list.
+  edit packaged Omarchy autostart. Hide Relaunch's own hook from every list.
 
 ## QML conventions
 
@@ -447,8 +374,8 @@ Mirror `omarchy.clock` / `omarchy.weather`:
   `Ui/PanelSlider.qml`). Assigning the non-existent property fails at
   runtime, not at lint time — `qmllint` cannot resolve `qs.Ui` types, so it
   says nothing. Watch the journal after `omarchy restart shell` instead.
-- Use `Quickshell.Io.Process` to run `relaunch`. The script must be on `PATH`
-  (`~/.local/bin` after `install.sh`).
+- Use `Quickshell.Io.Process` with an argument array. The panel runs the shim
+  in its own plugin folder, not the one on `PATH`.
 - Overlay is a second kind, not a replacement for the panel. Bar click still
   toggles the small panel; "View last boot log" summons the overlay via
   `omarchy-shell shell summon io.github.laytonf.relaunch`. There is no
@@ -462,31 +389,23 @@ Do not edit `/usr/share/omarchy/`. Read it for the plugin contract.
 ## Build, test, install
 
 ```bash
-# Engine
-./tests/relaunch-test.sh
-install -m 0755 ./relaunch ~/.local/bin/relaunch
-
-# Plugin schema (must stay green)
+./tests/gate.sh                      # everything below and more; must end "gate: ok"
+(cd core && cargo test --workspace)
+node --test tests/*.test.js
 omarchy plugin validate .
-
-# QML (qt6 qmllint; include the shell import path)
-/usr/lib/qt6/bin/qmllint -I "$OMARCHY_PATH/shell" BarWidget.qml Panel.qml Overlay.qml
-
-# Local install: script + plugin copy + ensure-hooks
-./install.sh
-omarchy bar move io.github.laytonf.relaunch --section right   # first time
+./install.sh                         # the plugin and the login line; needs the package
 ```
 
-Prefer `./install.sh` over copying files by hand. Once published:
+The gate also checks that the live key store did not change. Never point a
+test at the installed service or the live key.
 
-```bash
-omarchy plugin add https://github.com/farmall856/omarchy-relaunch.git --enable
-```
+`omarchy plugin add https://github.com/farmall856/omarchy-relaunch.git --enable`
+is the supported install. The panel then installs the boot tools package.
 
-`omarchy plugin add <repo-url> --enable` is the supported install. The
-widget invokes `./relaunch` from the plugin folder (not PATH). First
-`list`/`save`/`generate` runs `ensure_hooks`, so the loader, `rules.lua` and
-the one `hyprland.lua` bootstrap line get wired without `install.sh`.
+**Two release channels.** QML, JS and the shim ship with the plugin. Everything
+in `core/` and `packaging/arch/` ships only in a released package that
+`packaging/boot-tools.pin` names. A change that needs both must be released and
+pinned together, or a new panel runs an old helper.
 
 ## Repo / publish
 
@@ -502,9 +421,11 @@ That marketplace repo is someone else's — the account here has `pull` but not
 `.gitignore` already excludes generated `config.json` (and a leftover
 `relaunch.conf` name from older installs). Keep it that way.
 
-The `gh` token on this machine carries `gist, read:org, repo` — **no
-`workflow` scope**. Pushing anything under `.github/workflows/` from the CLI
-is rejected, so there is no CI and no bot review. Every gate here is manual.
+CI is one workflow, `.github/workflows/release.yml`. A pushed version tag builds
+the package and attaches it to a **draft** release. It never replaces a
+published one. No workflow runs the tests or reviews a pull request: run the
+gate by hand. The `gh` token on this machine has had no `workflow` scope, so
+a push that changes that file may be refused.
 
 ## Working with other agents
 
@@ -598,48 +519,28 @@ removed in `9ebb9d2`, before the `v1.0.0` tag, so there is no installed base
 carrying one. It was also the engine's only reason to invoke `systemctl`, which
 is what made the marketplace security baseline flag `service-management` on the
 submission. The engine now contains no reference to systemd at all, and a test
-asserts that. Do not reintroduce one: if a future feature needs a unit, it
-needs its own justification against "No daemon" above, not this leftover.
+asserts that. Do not reintroduce one: a feature that needs a per-user unit needs
+its own justification. (`relaunchd`'s D-Bus-activated unit is the package's.)
 
 ## Known limitations
 
-- **One workspace per class, and the pin is a standing rule.** The generated
-  `o.window` line has no expiry: it applies to every window of that class for
-  the whole session, not just the ones `relaunch boot` starts. Verified on
-  `omarchy13` — with `brave-browser` pinned to workspace 2, launching Brave
-  from workspace 7 opened it on 2; same for `foot`. So two windows of one app
-  on two workspaces can be neither restored nor kept: capture records only the
-  first seen, and the standing rule would collapse both anyway. Hyprland
-  window rules match class, not a window instance, so there is nothing to
-  attach a second placement to. This is the ceiling of the approach, not a
-  bug — do not "fix" it with per-window rules.
+- **Placement is for what boot opened.** Windows the user opens later go
+  wherever Hyprland puts them. Do not add standing window rules.
 - **Workspace numbers, not screens.** Restore targets workspace numbers.
   Which monitor a workspace lives on is Hyprland's business, and Omarchy
   ships no workspace→monitor binding at all — only manual keybindings
   (`default/hypr/bindings/tiling.lua:34-37`). With a user's own
   workspace→monitor rules, restore follows them; without, placement across
   screens is whatever Hyprland decides. Only single-monitor is verified.
-- **Shared generic TUI classes.** Omarchy launches every floating TUI under
-  `TUI.float` and every tiled one under `TUI.tile`. One entry per class means
-  two different TUIs cannot hold different workspaces — the second capture
-  overwrites the first. Do not "fix" this by relaunching under a synthesized
-  app-id: `/usr/share/omarchy/default/hypr/apps/system.lua` matches `TUI.float`
-  to apply float + center + 875×600, so a renamed class silently loses its
-  floating treatment. Same for `terminals.lua` and `TUI.*`.
 - **Non-default Chromium profiles.** A user running something other than
   `Default` gets a class this engine does not recognise, so their Omarchy web
   apps fall back to the generic browser cmdline and relaunch as a plain
   browser window. Known and deliberate: the suffix format for other profiles
   has not been verified, and guessing it risks launching the wrong app.
-- A `.desktop` file cannot be found from a generic class either — `Disk
-  Usage.desktop` has no `StartupWMClass` and its `Name` is "Disk Usage", so
-  nothing keys back to `TUI.float`. The hosted-argv path above is what makes
-  these apps relaunch correctly, not the `.desktop` index.
 
 ## Out of scope unless asked
 
-- Live window tracking / a background daemon
-- Per-window (not per-class) restore
+- Live window tracking, or anything that keeps watching after boot
 - Restoring terminal session contents (tmux/herdr's job)
 - Editing Hyprland or Omarchy packaged files
 
