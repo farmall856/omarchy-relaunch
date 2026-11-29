@@ -4,6 +4,9 @@
 .idea/
 .vscode/
 
+# Claude Code's local settings
+.claude/
+
 # Local generated artifacts (belong in ~/.config, never committed)
 relaunch.conf
 config.json
