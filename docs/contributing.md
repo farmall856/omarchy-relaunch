@@ -31,6 +31,10 @@ interchangeable, and the split is deliberate:
 | Sol | `opencode` (GPT 5.4) | Review only. Reads diffs, reports findings. Never commits. |
 | Grok | `grok` | Review only. Same terms as Sol. |
 
+Grok was previously given implementation work and it was withdrawn after
+mistakes in the resolver. Do not hand a non-Claude agent an implementation
+task without the user saying so explicitly.
+
 **Every agent on this machine runs as the same Unix user and shares one `gh`
 token.** GitHub therefore cannot tell them apart — every issue, comment and
 push is attributed to `farmall856` regardless of which agent made it. Do not

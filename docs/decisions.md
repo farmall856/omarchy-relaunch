@@ -7,7 +7,9 @@ Why things are the way they are. Each entry says where it comes from:
 - **Origin unknown**: nothing records who decided it.
 
 Every agent commits under the user's name, so a commit's author is not
-evidence. A rule in another file with no origin given counts as unknown.
+evidence. A rule in another file with no origin given counts as unknown. That
+includes "What Relaunch promises" in `AGENTS.md`, beyond the contract recorded
+as the user's below.
 
 Recorded as the user's, and kept with their subject:
 
@@ -111,8 +113,14 @@ one such mechanism with another without justifying the replacement on its own me
 analysis shows a safeguard defends only against situations the user has placed out of scope, say
 so plainly rather than preserving it because it already exists.
 
-The user has stated the project's contract in full. It is "What Relaunch promises" in
-`AGENTS.md`, and it bounds how much engineering any problem deserves.
+The user has stated the project's contract in full, and it bounds how much engineering any
+problem deserves. Relaunch makes a **best effort** to launch the user's chosen applications into
+their workspaces. It cannot control how those applications behave at startup, and does not try to:
+when an application does not come back correctly, the user's remedy is to stop launching that
+application through Relaunch, not for Relaunch to grow machinery to compensate. Edits a user makes
+outside Relaunch's own UI are not Relaunch's concern. **The only guarantee Relaunch offers is that
+uninstalling it completely removes its own files and restores Hyprland to the state it was found
+in.**
 
 Use this to size solutions. When a proposal adds locking, retries, reconciliation or parsing to
 cope with an application misbehaving or a config being hand-edited, it is almost certainly

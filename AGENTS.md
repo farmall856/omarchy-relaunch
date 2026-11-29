@@ -22,7 +22,7 @@ ones there, not here; the gate fails if this file passes 150 lines.
 | capture, launch commands, terminals, web apps, `.desktop` files | `docs/design/capture.md` |
 | login, launching, window placement | `docs/design/boot.md` |
 | file writes, `hyprland.lua`, `autostart.lua`, uninstall, the package | `docs/design/files-and-removal.md` |
-| QML or the panel's JS | `docs/design/panel.md` |
+| QML or the panel's JS | `docs/design/panel.md`, and the `list --json` contract in `docs/design/architecture.md` |
 | scope, stored data, why something is the way it is | `docs/decisions.md` |
 | reviews, worktrees, other agents, publishing | `docs/contributing.md` |
 
@@ -61,10 +61,16 @@ or nothing.
 
 ## Rules for every task
 
-- **Store only data the user can see and manage in the panel.** Capture only
-  when the user asks: no background sampling, timers or recorder. Any new
-  stored field owes an answer to "where does the user see and manage this?",
-  and needs a feature that reads it (`docs/decisions.md`).
+- **Stored data must be visible and manageable by the user.** Everything
+  Relaunch keeps on disk has to be inspectable and editable through the
+  panel. Data recorded outside that surface is not acceptable no matter how
+  useful it would be, and window titles are the sensitive case — they carry
+  document names, URLs, email subjects and chat contacts, unlike the class
+  names in the entry list. Any new persisted field owes an answer to "where
+  does the user see and manage this?" before it is added. Capture must be
+  something the user initiated; no background sampling, no timers, no daemon.
+- **No speculative persistence.** Store nothing that no feature reads
+  (`docs/decisions.md`).
 - **User control, privacy and predictability beat a more complete restore.**
   Degrade gracefully instead of reaching for more data.
 - **Nothing unsigned launches, and only `relaunchd` signs.** The caller's uid
@@ -77,7 +83,7 @@ or nothing.
 - **Clean removal is the one guarantee.** Anything new that is written must be
   removed by uninstall (`docs/design/files-and-removal.md`).
 - **A change can be lost between signing and saving. That limit is decided:**
-  do not reopen it (`docs/design/signing.md`).
+  do not reopen it in a review (`docs/design/signing.md`).
 - **Every QML `Text` sets `textFormat: Text.PlainText`**
   (`docs/design/panel.md`).
 - **Never edit `/usr/share/omarchy/`.** Read it for the plugin contract.
