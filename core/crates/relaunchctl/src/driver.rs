@@ -68,6 +68,19 @@ impl Outcome {
 const AUTHORIZE_TIMEOUT: Duration = Duration::from_secs(240);
 const NO_ANSWER: &str = "relaunchd did not answer, so this change may or may not have been made. If the panel says your last change was lost, restore your last saved list.";
 
+const BUSY: &str =
+    "Another Relaunch change is open. Finish or cancel it, or wait 3 minutes, then try again.";
+
+/// relaunchd's `EngineError::Stale`: the list changed (a removal goes through
+/// at once), or the lease ran out.
+const STALE: &str = "Nothing was saved: your boot list changed while this was waiting, or the approval took too long. Try again.";
+
+/// Whether relaunchd refused because a transaction is open (its
+/// `EngineError::Busy`, which ends the D-Bus error's text).
+fn is_busy(error: &str) -> bool {
+    error.ends_with("Busy")
+}
+
 async fn emit<W: AsyncWrite + Unpin>(out: &mut W, event: &Event) {
     let mut line = event.to_line();
     line.push('\n');
@@ -135,6 +148,7 @@ where
     // and no review surface shows the code.
     let (txid, _code, summary, diff) = match svc.prepare(base, proposal).await {
         Ok(v) => v,
+        Err(e) if is_busy(&e) => return fail(out, BUSY.to_owned()).await,
         Err(e) => return fail(out, format!("prepare refused: {e}")).await,
     };
     if txid.is_empty() {
@@ -169,6 +183,7 @@ where
             emit(out, &Event::Committed { config }).await;
             Outcome::Committed
         }
+        Err(e) if e.ends_with("Stale") => fail(out, STALE.to_owned()).await,
         Err(e) => fail(out, format!("authorize failed: {e}")).await,
     }
 }
@@ -207,11 +222,12 @@ where
         Ok(s) => s,
         Err(e) => return fail(out, format!("cannot reach relaunchd: {e}")).await,
     };
-    match svc
-        .reduce(req.base.into_bytes(), ops)
-        .await
-        .and_then(committed_config)
-    {
+    // Bounded like Authorize, and for the same reason sends no event.
+    let reduce = svc.reduce(req.base.into_bytes(), ops);
+    let Ok(answer) = tokio::time::timeout(AUTHORIZE_TIMEOUT, reduce).await else {
+        return Outcome::Failed(NO_ANSWER.to_owned());
+    };
+    match answer.and_then(committed_config) {
         Ok(config) => {
             emit(out, &Event::Committed { config }).await;
             Outcome::Committed
@@ -473,6 +489,67 @@ mod tests {
         let (o, _, rest) = h.outcome().await;
         assert_eq!(o, Outcome::Committed);
         assert!(rest.contains("committed"));
+    }
+
+    /// A service whose Reduce never answers, or one that refuses everything
+    /// (but prepares when the refusal is for a stale transaction).
+    struct Reducer(Option<&'static str>);
+    impl Service for Reducer {
+        fn prepare(
+            &self,
+            _b: Vec<u8>,
+            _p: Vec<u8>,
+        ) -> impl Future<Output = Result<(Vec<u8>, String, String, String), String>> {
+            let e = self.0.unwrap_or_default();
+            std::future::ready(if e.ends_with("Stale") {
+                Ok((vec![1; 16], String::new(), String::new(), String::new()))
+            } else {
+                Err(e.to_owned())
+            })
+        }
+        fn authorize(&self, _t: Vec<u8>) -> impl Future<Output = Result<Vec<u8>, String>> {
+            std::future::ready(Err(self.0.unwrap_or_default().to_owned()))
+        }
+        async fn reduce(&self, _b: Vec<u8>, _o: Vec<(String, String)>) -> Result<Vec<u8>, String> {
+            match self.0 {
+                Some(e) => Err(e.to_owned()),
+                None => std::future::pending().await,
+            }
+        }
+    }
+
+    async fn reduce_on(service: Reducer) -> (Outcome, String) {
+        let mut input = &b"{\"base\":\"{}\",\"ops\":[{\"op\":\"drop\",\"class\":\"x\"}]}\n"[..];
+        let mut out = Vec::new();
+        let o = run_reduce(&mut input, &mut out, || async { Ok(service) }).await;
+        (o, String::from_utf8(out).unwrap())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswered_reduce_ends_without_claiming_nothing_was_signed() {
+        let start = tokio::time::Instant::now();
+        let (o, out) = reduce_on(Reducer(None)).await;
+        assert!(start.elapsed() < Duration::from_secs(300), "bounded");
+        assert_eq!(o, Outcome::Failed(NO_ANSWER.to_owned()));
+        assert_eq!(out, "", "no error event");
+    }
+
+    #[tokio::test]
+    async fn busy_and_stale_are_reported_in_plain_words() {
+        for (error, plain) in [
+            ("org.freedesktop.DBus.Error.Failed: Busy", BUSY),
+            ("org.freedesktop.DBus.Error.Failed: Stale", STALE),
+        ] {
+            let frames = format!("{PREPARE}{{\"decision\":\"authorize\"}}\n");
+            let mut input = frames.as_bytes();
+            let mut out = Vec::new();
+            let o = run_commit(&mut input, &mut out, || async { Ok(Reducer(Some(error))) }).await;
+            assert_eq!(o, Outcome::Failed(plain.to_owned()));
+            let out = String::from_utf8(out).unwrap();
+            assert!(out.contains(plain) && !out.contains("DBus"), "{out}");
+        }
+        let (o, _) = reduce_on(Reducer(Some("x: NotEnrolled"))).await;
+        assert!(matches!(o, Outcome::Failed(m) if m.contains("NotEnrolled")));
     }
 
     #[tokio::test(start_paused = true)]

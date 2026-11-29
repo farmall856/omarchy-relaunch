@@ -40,7 +40,8 @@ A change that can start something new:
    `relaunch install-signed` writes the launchers, then `config.json`.
 
 A change that can only start less (`relaunchctl reduce`) needs no prompt. It
-is refused if it changes nothing, or while another connection's change is open.
+is refused if it changes nothing. Otherwise it always goes through, and a
+change another connection has pending goes stale.
 
 At login `hyprland.lua` runs the root-owned `anchor.lua`, which accepts one
 thing from `relaunch-anchor emit-lua`: the registration of
@@ -150,6 +151,15 @@ arriving. The edit then signs over that change with no alert. It needs
 
 Storing the list as root, and having `relaunchd` refuse an old base, were both
 put to the user, who set them aside.
+
+**A removal always goes through. Also decided by the user** (2026-11-29).
+Reduce does not evict another connection's pending change or cancel its
+dialog. It advances the generation, so `Authorize` refuses that change as
+stale, before the prompt if it can. A program running as the user can
+therefore make a pending approval go stale by removing or disabling a pin, and
+the user has to try again. It cannot get anything added to the list that way.
+The alternative, refusing a removal while a change is pending, let such a
+program block removals for as long as it liked.
 
 ## Invariants
 

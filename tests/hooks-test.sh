@@ -265,7 +265,16 @@ grep -qx '  exec "$ENGINE" "$@"' "$SHIM" || fail "the shim must exec the engine 
 # shellcheck disable=SC2016 # the shim's literal source text
 sed '/^  exec "\$ENGINE"/q' "$SHIM" | grep -qE '\$\{?(RELAUNCH|PATH|HOME|PREFIX|XDG)' \
   && fail "the shim must not consult the environment to run the engine"
-grep -qE '\$\{?(RELAUNCH|PATH|PREFIX)' "$SHIM" && fail "the shim's teardown must not take a path from an override"
+# Every variable it names is its own, or one of those two.
+# shellcheck disable=SC2016 # the shim's literal source text
+vars="$(grep -v '^  '"'"'' "$SHIM" | grep -oE '\$\{?[A-Za-z_][A-Za-z0-9_]*' | tr -d '${' | LC_ALL=C sort -u | tr '\n' ' ')"
+[[ "$vars" == 'ENGINE HOME HOOKS STATE UID XDG_CONFIG_HOME bin cfg lua tmp ' ]] || fail "the shim reads other variables: $vars"
+# Its legacy lines are the engine's, verbatim.
+while IFS= read -r l; do
+  l="${l#  \'}"
+  grep -qF -- "${l%\'}" "$ROOT/core/crates/relaunch-engine/src/hooks.rs" || fail "hooks.rs does not name: $l"
+done < <(grep "^  'local " "$SHIM")
+[[ "$(grep -c "^  'local " "$SHIM")" == 2 ]] || fail "the shim must name both legacy lines"
 if [[ ! -e /usr/lib/omarchy-relaunch/relaunch ]]; then
   code=0; err="$("$SHIM" list --json 2>&1 >/dev/null)" || code=$?
   [[ "$code" == 127 && "$err" == *"engine is not installed"* ]] || fail "a missing engine must fail clearly (exit $code: $err)"

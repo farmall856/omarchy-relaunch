@@ -513,43 +513,91 @@ fn purge_asks_for_its_own_action_and_a_denial_deletes_nothing() {
         .unwrap();
 }
 
-#[test]
-fn reduce_leaves_another_connections_transaction_alone() {
-    let dir = TmpDir::new("reduce-other");
+/// What a reduce on another connection does to a pending transaction, landing
+/// before its Authorize or while its credential check is open.
+fn reduce_elsewhere(during_challenge: bool) {
+    let dir = TmpDir::new("reduce-elsewhere");
     let clock = FixedClock(Arc::new(AtomicU64::new(0)));
-    let eng = engine(&dir, &clock, TestAuth::allow());
-    let two = || proposal(vec![entry("a", 1), entry("b", 1)]);
-    let p = eng.prepare(UID, USER, ":1.1", None, two()).unwrap();
-    let base = eng.authorize(UID, ":1.1", &p.txid.unwrap()).unwrap();
+    let enroll = engine(&dir, &clock, TestAuth::allow());
+    let p = enroll
+        .prepare(
+            UID,
+            USER,
+            ":1.1",
+            None,
+            proposal(vec![entry("a", 1), entry("b", 1)]),
+        )
+        .unwrap();
+    let base = enroll.authorize(UID, ":1.1", &p.txid.unwrap()).unwrap();
+
+    let trigger: Trigger = Arc::default();
+    let fire = trigger.clone();
+    let actions: Arc<Mutex<Vec<AuthAction>>> = Arc::default();
+    let auth = TestAuth {
+        actions: actions.clone(),
+        on_challenge: Some(Box::new(move || {
+            if let Some(cb) = fire.lock().unwrap().take() {
+                cb();
+            }
+        })),
+        ..TestAuth::allow()
+    };
+    let cancelled: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = cancelled.clone();
+    let eng = Arc::new(
+        Engine::new(Store::new(dir.0.clone()), clock, auth)
+            .with_invalidate_hook(Arc::new(move |_uid, id| seen.lock().unwrap().extend(id))),
+    );
     let p = eng
         .prepare(
             UID,
             USER,
             ":1.1",
             Some(&base),
-            proposal(vec![entry("a", 3)]),
+            proposal(vec![entry("a", 3), entry("b", 1), entry("c", 1)]),
         )
         .unwrap();
-    let drop_b = [ReduceOp::Drop(pin("b"))];
-    let r = eng.reduce(UID, USER, ":1.2", &base, &drop_b);
-    assert!(matches!(r, Err(EngineError::Busy)));
-    assert!(eng.authorize(UID, ":1.1", &p.txid.unwrap()).is_ok());
+    let other = eng.clone();
+    let reduce = move || {
+        let signed = other
+            .reduce(UID, USER, ":1.2", &base, &[ReduceOp::Drop(pin("b"))])
+            .expect("a removal always goes through");
+        assert!(!String::from_utf8(signed).unwrap().contains(&pin("b")));
+        assert!(
+            other.has_pending(UID),
+            "the other transaction is not evicted"
+        );
+    };
+    if during_challenge {
+        *trigger.lock().unwrap() = Some(Box::new(reduce));
+    } else {
+        reduce();
+    }
+    let gen = || Store::new(dir.0.clone()).current(UID).unwrap().unwrap().gen;
+    let r = eng.authorize(UID, ":1.1", &p.txid.unwrap());
+    assert!(matches!(r, Err(EngineError::Stale)));
+    assert_eq!(gen(), 2, "only the removal was signed");
+    assert!(
+        cancelled.lock().unwrap().is_empty(),
+        "no check is cancelled"
+    );
+    assert!(!eng.has_pending(UID), "the stale transaction is gone");
+    let asked = actions.lock().unwrap().len();
+    assert_eq!(
+        asked,
+        usize::from(during_challenge),
+        "a transaction already stale asks for no credential"
+    );
+}
 
-    // An expired transaction holds nothing up.
-    let dir = TmpDir::new("reduce-expired");
-    let eng = engine(&dir, &clock, TestAuth::allow());
-    let p = eng.prepare(UID, USER, ":1.1", None, two()).unwrap();
-    let base = eng.authorize(UID, ":1.1", &p.txid.unwrap()).unwrap();
-    eng.prepare(
-        UID,
-        USER,
-        ":1.1",
-        Some(&base),
-        proposal(vec![entry("a", 3)]),
-    )
-    .unwrap();
-    clock.0.store(100_000, Ordering::SeqCst);
-    assert!(eng.reduce(UID, USER, ":1.2", &base, &drop_b).is_ok());
+#[test]
+fn a_removal_goes_through_and_a_change_pending_elsewhere_goes_stale() {
+    reduce_elsewhere(false);
+}
+
+#[test]
+fn a_removal_during_the_credential_check_leaves_nothing_else_signed() {
+    reduce_elsewhere(true);
 }
 
 #[test]

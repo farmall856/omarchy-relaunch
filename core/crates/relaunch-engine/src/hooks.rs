@@ -127,6 +127,14 @@ fn contains(haystack: &[u8], needle: &str) -> bool {
     needle.is_empty() || haystack.windows(needle.len()).any(|w| w == needle)
 }
 
+/// Whether a line of `text`, whitespace at its ends aside, is `line`. One in a
+/// comment is not; an indented one runs, so it counts. The panel's setup probe
+/// asks the same.
+fn has_line(text: &[u8], line: &str) -> bool {
+    text.split(|b| *b == b'\n')
+        .any(|l| l.trim_ascii() == line.as_bytes())
+}
+
 fn required<'a>(p: Option<&'a PathBuf>, what: &str) -> Result<&'a Path, String> {
     p.map(PathBuf::as_path)
         .ok_or_else(|| format!("{what}: HOME is not set"))
@@ -250,7 +258,7 @@ pub fn ensure_hooks(env: &Env) -> Result<(), String> {
     write_private_artifact(dir, RULES_FILE, copy.as_bytes())
         .map_err(io_err("ensure-hooks", &dir.join(RULES_FILE)))?;
 
-    if !contains(&current, &hook) || LEGACY_HOOK_LINES.iter().any(|h| contains(&current, h)) {
+    if !has_line(&current, &hook) || LEGACY_HOOK_LINES.iter().any(|h| has_line(&current, h)) {
         let ours = all_hooks(env);
         let ours: Vec<&str> = ours.iter().map(String::as_str).collect();
         rewrite_user_file(lua, |old| install_bootstrap(old, &hook, &ours))
@@ -390,6 +398,21 @@ mod tests {
         std::fs::remove_dir(root.join("state").join(&uid)).unwrap();
         assert_eq!(purge(&env), Ok(()));
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn only_a_line_that_runs_counts_as_wired() {
+        let hook = anchor_line(Path::new("/usr/share/omarchy-relaunch/anchor.lua"));
+        for runs in [
+            hook.clone(),
+            format!("x\n  {hook}\ny\n"),
+            format!("{hook}\r\n"),
+        ] {
+            assert!(has_line(runs.as_bytes(), &hook), "{runs:?}");
+        }
+        for not in [String::new(), format!("-- {hook}\n"), format!("{hook} x\n")] {
+            assert!(!has_line(not.as_bytes(), &hook), "{not:?}");
+        }
     }
 
     #[test]

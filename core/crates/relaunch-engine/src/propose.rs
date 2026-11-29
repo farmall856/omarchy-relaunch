@@ -143,12 +143,17 @@ pub fn require_current(env: &Env, base: &Base) -> Result<(), String> {
 ///
 /// # Errors
 ///
-/// A message when relaunchd's committed generation is known and differs.
+/// A message when relaunchd's committed generation differs, or cannot be read
+/// where there is a store: a list was just signed, so it must be there.
 pub fn require_committed(env: &Env, gen: u64) -> Result<(), String> {
     match committed_gen(env) {
         Some(c) if c != gen => Err(format!(
             "this is not the latest signed list (generation {gen}; the latest is {c}), so it was not installed"
         )),
+        None if env.state_root.is_some() => Err(
+            "relaunchd's record of the latest signed list could not be read, so it was not installed"
+                .into(),
+        ),
         _ => Ok(()),
     }
 }
@@ -1259,6 +1264,9 @@ mod tests {
         // After a purge generations restart, whatever config.json still holds.
         with_config(&mut env, &root, 9, &[]);
         assert_eq!(require_committed(&env, 3), Ok(()));
+        let uid = relaunch_sys::current_uid().to_string();
+        std::fs::write(root.join(uid).join("public.json"), "{").unwrap();
+        assert!(require_committed(&env, 3).is_err(), "unreadable");
         env.state_root = None;
         assert_eq!(require_committed(&env, 1), Ok(()));
         let _ = std::fs::remove_dir_all(root);

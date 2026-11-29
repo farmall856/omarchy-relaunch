@@ -11,21 +11,27 @@ if [[ -x "$ENGINE" ]]; then
 fi
 
 STATE=/var/lib/omarchy-relaunch
+# Every bootstrap line Relaunch has written, as hooks.rs names them.
+HOOKS=(
+  'pcall(dofile, "/usr/share/omarchy-relaunch/anchor.lua")'
+  'local _c = os.getenv("XDG_CONFIG_HOME"); if _c == nil or _c == "" then _c = os.getenv("HOME") .. "/.config" end; local _rl = _c .. "/omarchy-relaunch/relaunch.lua"; local _f = io.open(_rl); if _f then _f:close(); dofile(_rl) end'
+  'local _rl = (os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config")) .. "/omarchy-relaunch/relaunch.lua"; local _f = io.open(_rl); if _f then _f:close(); dofile(_rl) end'
+)
 
-# hyprland.lua without our marked bootstrap, otherwise byte for byte, written
-# through a symlink and with its mode kept.
+# hyprland.lua without those lines and the marker above one, otherwise byte for
+# byte, written through a symlink and with its mode kept.
 unhook() {
   local lua tmp
   lua="$(realpath -e -- "$HOME/.config/hypr/hyprland.lua" 2>/dev/null)" || return 0
   grep -q 'omarchy-relaunch' -- "$lua" || return 0
   tmp="$(mktemp -- "$lua.XXXXXX")" || return 1
   if cp -p -- "$lua" "$tmp" && LC_ALL=C awk '
-    function ours(l) { return l ~ /omarchy-relaunch\/(anchor|relaunch)\.lua/ && l ~ /dofile/ }
-    held { held = 0; if (ours($0)) next; print "-- omarchy-relaunch" }
+    NR == FNR { ours[$0]; next }
+    held { held = 0; if ($0 in ours) next; print "-- omarchy-relaunch" }
     $0 == "-- omarchy-relaunch" { held = 1; next }
-    $0 == "pcall(dofile, \"/usr/share/omarchy-relaunch/anchor.lua\")" { next }
+    $0 in ours { next }
     { print }
-    END { if (held) print "-- omarchy-relaunch" }' "$lua" >"$tmp" \
+    END { if (held) print "-- omarchy-relaunch" }' <(printf '%s\n' "${HOOKS[@]}") "$lua" >"$tmp" \
     && { [[ -z "$(tail -c 1 -- "$lua")" ]] || truncate -s -1 -- "$tmp"; } \
     && mv -f -- "$tmp" "$lua"; then
     return 0
@@ -36,18 +42,19 @@ unhook() {
 
 # A function, so bash has read all of it before it removes this file.
 teardown() {
-  local bin="$HOME/.local/bin/relaunch"
-  unhook || { echo "relaunch: could not edit hyprland.lua; nothing else was removed" >&2; return 1; }
-  rm -rf -- "${XDG_CONFIG_HOME:-$HOME/.config}/omarchy-relaunch" \
-    "$HOME/.config/omarchy/plugins/io.github.laytonf.relaunch" || return 1
-  if grep -qs 'omarchy-relaunch bar widget' -- "$bin"; then rm -f -- "$bin" || return 1; fi
+  local bin="$HOME/.local/bin/relaunch" cfg="$HOME/.config"
+  # A relative XDG_CONFIG_HOME is invalid and ignored, as the engine does.
+  [[ "${XDG_CONFIG_HOME:-}" != /* ]] || cfg="$XDG_CONFIG_HOME"
   if [[ -e "$STATE/$UID" ]]; then
-    printf 'relaunch: removed, except your signing key, which only root can delete:\n  sudo rm -rf %s\n' "$STATE/$UID" >&2
+    printf 'relaunch: nothing was removed. Only root can delete your signing key. Run this, then try again:\n  sudo rm -rf %s\n' "$STATE/$UID" >&2
     return 1
   fi
+  unhook || { echo "relaunch: could not edit hyprland.lua; nothing was removed" >&2; return 1; }
+  rm -rf -- "$cfg/omarchy-relaunch" "$HOME/.config/omarchy/plugins/io.github.laytonf.relaunch" || return 1
+  if grep -qs 'omarchy-relaunch bar widget' -- "$bin"; then rm -f -- "$bin" || return 1; fi
   echo "Relaunch removed."
 }
 
-if [[ "$*" == "uninstall --yes" && -n "${HOME:-}" ]]; then teardown; exit; fi
+if [[ "$*" == "uninstall --yes" && "${HOME:-}" == /* ]]; then teardown; exit; fi
 printf 'relaunch: the engine is not installed (%s); install the omarchy-relaunch package, or run "relaunch uninstall --yes" to remove the rest of Relaunch\n' "$ENGINE" >&2
 exit 127

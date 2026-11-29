@@ -55,14 +55,18 @@ const PROMPT_NAMES: usize = 2;
 const PROMPT_NAME_CHARS: usize = 16;
 
 /// One app name for the prompt: cut short, then quoted and escaped. `$` is
-/// escaped too, because polkit expands `$(key)` in a message.
+/// escaped too, because polkit expands `$(key)` in a message, and `<` and `&`,
+/// because an agent may read markup.
 fn prompt_name(e: &Entry) -> String {
     let full = name(e);
     let mut short: String = full.chars().take(PROMPT_NAME_CHARS).collect();
     if short.len() < full.len() {
         short.push_str("...");
     }
-    let quoted = q(&short).replace('$', "\\x24");
+    let quoted = q(&short)
+        .replace('$', "\\x24")
+        .replace('<', "\\x3c")
+        .replace('&', "\\x26");
     // Escapes can make a short name long; such a name is not worth reading.
     if quoted.len() > 2 * PROMPT_NAME_CHARS {
         return "\"?\"".to_owned();
@@ -85,17 +89,25 @@ fn prompt(code: &str, opens: &[App<'_>], stops: usize, delays_changed: bool) -> 
         out.push_str(", new delays");
     }
     let touched: Vec<&App<'_>> = opens.iter().filter(|a| a.mark != Mark::Same).collect();
-    if !touched.is_empty() {
+    if touched.is_empty() {
+        return out;
+    }
+    // The counts always show; names go, last first, until the line fits.
+    for shown in (1..=touched.len().min(PROMPT_NAMES)).rev() {
         let names: Vec<String> = touched
             .iter()
-            .take(PROMPT_NAMES)
+            .take(shown)
             .map(|a| prompt_name(a.entry))
             .collect();
-        let _ = write!(out, "; new or changed: {}", names.join(", "));
-        if touched.len() > names.len() {
-            let _ = write!(out, " and {} more", touched.len() - names.len());
+        let mut line = format!("{out}; new or changed: {}", names.join(", "));
+        if touched.len() > shown {
+            let _ = write!(line, " and {} more", touched.len() - shown);
+        }
+        if line.len() <= MAX_PROMPT_BYTES {
+            return line;
         }
     }
+    let _ = write!(out, "; {} new or changed", touched.len());
     out
 }
 

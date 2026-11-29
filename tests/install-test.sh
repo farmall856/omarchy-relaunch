@@ -141,9 +141,23 @@ for before in '-- mine\nrequire("x")\n' '-- no final newline' '-- omarchy-relaun
   left="$(cd "$SH/h" && find . \( -name '*relaunch*' -o -name 'h.lua.*' \))"
   [[ -z "$left" ]] || fail "the shim left: $left"
 done
-shim_home '-- mine\n'; mkdir -p "$SH/state/$UID"
+# The key is left: refused before anything is removed, as the engine does.
+shim_home '-- mine\n'; mkdir -p "$SH/state/$UID"; cp "$SH/h/dots/h.lua" "$SH/wired"
 if shim uninstall --yes >/dev/null 2>"$SH/err"; then fail "the shim must not report success with the key left"; fi
 grep -q "sudo rm -rf $SH/state/$UID" "$SH/err" || fail "the shim must say how to delete the key"
+[[ -d "$SH/h/.config/omarchy-relaunch" ]] || fail "a refused teardown must remove nothing"
+cmp -s "$SH/wired" "$SH/h/dots/h.lua" || fail "a refused teardown must not edit hyprland.lua"
+rm -rf "$SH/state"
+# A relative XDG_CONFIG_HOME names nothing.
+shim_home '-- mine\n'; mkdir -p "$SH/cwd/rel/omarchy-relaunch"
+(cd "$SH/cwd" && env -i HOME="$SH/h" XDG_CONFIG_HOME=rel PATH=/usr/bin:/bin "$SH/h/.local/bin/relaunch" uninstall --yes) >/dev/null
+[[ -d "$SH/cwd/rel/omarchy-relaunch" && ! -e "$SH/h/.config/omarchy-relaunch" ]] || fail "the shim followed a relative XDG_CONFIG_HOME"
+# An unmarked legacy line goes; a user's line that only resembles one stays.
+shim_home '-- mine\n'
+printf '%s\n' '-- omarchy-relaunch' 'dofile("/x/omarchy-relaunch/relaunch.lua") -- mine' >"$SH/before"
+{ cat "$SH/before"; grep "^  'local _rl" "$ROOT/relaunch" | sed "s/^  '//; s/'\$//"; } >"$SH/h/dots/h.lua"
+shim uninstall --yes >/dev/null
+cmp -s "$SH/before" "$SH/h/dots/h.lua" || fail "the shim must remove exactly Relaunch's lines: $(cat "$SH/h/dots/h.lua")"
 shim_home '-- mine\n'; printf '#!/bin/sh\necho "engine $*"\n' >"$SH/engine"; chmod +x "$SH/engine"
 [[ "$(shim uninstall --yes)" == 'engine uninstall --yes' && -d "$SH/h/.config/omarchy-relaunch" ]] || fail "an installed engine must do the uninstall"
 rm -rf "$SH"

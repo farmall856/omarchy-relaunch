@@ -389,6 +389,13 @@ impl<C: Clock, A: Authenticator> Engine<C, A> {
             if t.state != State::Prepared {
                 return Err(EngineError::Busy); // an Authorize is already in flight
             }
+            // Already stale: refuse before asking for a credential. Phase 3
+            // checks again, for a change that lands during the challenge.
+            let (gen, eid, _pk) = self.head(uid)?;
+            if gen != t.base_gen || eid != t.enrollment_id {
+                guard.pending = None;
+                return Err(EngineError::Stale);
+            }
             t.state = State::Authorizing;
             t.check_id = Some(check_id.clone());
             // The challenge gets the transaction's REMAINING lease, not a fresh
@@ -446,13 +453,14 @@ impl<C: Clock, A: Authenticator> Engine<C, A> {
 
     /// Reduce: disable/drop only, on a verified base. No prompt (`allow_any`).
     /// A change that does nothing is refused and leaves everything alone.
-    /// Otherwise the caller's own pending transaction is invalidated; another
-    /// connection's is not, because Reduce asks for no credential.
+    /// Otherwise it always goes through. The caller's own pending transaction
+    /// is invalidated. Another connection's is left alone, its check included,
+    /// because Reduce asks for no credential; the new generation makes it
+    /// stale, so [`Engine::authorize`] refuses it.
     ///
     /// # Errors
     ///
-    /// [`EngineError::Busy`] while another connection's transaction is live; an
-    /// [`EngineError`] if the base does not verify, an op names an unknown
+    /// An [`EngineError`] if the base does not verify, an op names an unknown
     /// class, the ops change nothing, or the commit fails.
     pub fn reduce(
         &self,
@@ -464,15 +472,6 @@ impl<C: Clock, A: Authenticator> Engine<C, A> {
     ) -> Result<Vec<u8>, EngineError> {
         let cell = self.cell(uid);
         let mut guard = plock(&cell);
-        let now = self.clock.now_secs();
-        if guard
-            .pending
-            .as_ref()
-            .is_some_and(|t| t.sender != sender && !t.expired_at(now))
-        {
-            return Err(EngineError::Busy);
-        }
-
         let (new_gen, cfg) = (|| {
             let (gen, _eid, Some(pk)) = self.head(uid)? else {
                 return Err(EngineError::NotEnrolled);
@@ -516,9 +515,12 @@ impl<C: Clock, A: Authenticator> Engine<C, A> {
             };
             Ok((new_gen, cfg))
         })()?;
-        // Invalidate the pending transaction and cancel its polkit check
-        // (reviewer D3), same as Purge does.
-        let cancelled = guard.pending.take().and_then(|t| t.check_id);
+        // Invalidate the caller's own transaction and cancel its polkit check
+        // (reviewer D3).
+        let cancelled = guard
+            .pending
+            .take_if(|t| t.sender == sender)
+            .and_then(|t| t.check_id);
         let result = self.commit(uid, user, new_gen, cfg);
         drop(guard);
         self.fire_invalidate(uid, cancelled);

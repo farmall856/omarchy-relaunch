@@ -40,6 +40,10 @@ hook() { # hook <function>: what it would run, or nothing if it has none
     if declare -F "$1" >/dev/null; then "$1"; fi
   )
 }
+# Nothing in it can step around the recorders.
+if grep -nE '/bin/|(^|[^a-z])(command|builtin|exec|eval|env) ' "$ROOT/packaging/arch/omarchy-relaunch.install"; then
+  fail "a hook may run only a plain command"
+fi
 for f in pre_install post_install pre_upgrade post_upgrade pre_remove; do
   [[ -z "$(hook "$f")" ]] || fail "$f runs: $(hook "$f")"
 done

@@ -310,3 +310,26 @@ fn a_name_cannot_break_the_prompt() {
         );
     }
 }
+
+#[test]
+fn the_longest_prompt_fits_and_keeps_its_counts() {
+    let many = |n: usize| (0..n).map(|i| app(&format!("o{i:03}"), "O", 1));
+    let mut base = cfg(many(256).collect());
+    base.pre_launch_ms = 9;
+    let mut new: Vec<Entry> = many(200).collect();
+    for e in new.iter_mut().take(8) {
+        e.label = "\"aaaa\"aaaa\"aaaaaaaaa".into();
+    }
+    let p = compute(&base, &cfg(new), "0123-4567-89ab-cdef")
+        .unwrap()
+        .prompt;
+    assert!(p.len() <= MAX_PROMPT_BYTES, "{} {p}", p.len());
+    assert!(
+        p.contains("opens 200 apps at login, stops 56, new delays"),
+        "{p}"
+    );
+    assert!(p.ends_with(" and 7 more"), "{p}");
+
+    let d = compute(&cfg(vec![]), &cfg(vec![app("x", "<b>a&b", 1)]), "c").unwrap();
+    assert!(!d.prompt.contains(['<', '&']), "{}", d.prompt);
+}

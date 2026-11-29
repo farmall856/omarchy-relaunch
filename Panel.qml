@@ -118,7 +118,7 @@ Panel {
   // and relaunchd's stamp (inode and change time, new on every reinstall). The
   // paths arrive as arguments, never in the script.
   readonly property string coreProbeScript: 'if test -x "$1" && test -x "$2" && test -x "$3"; then echo core; fi; '
-    + 'if grep -qxF "$5" "$HOME/.config/hypr/hyprland.lua" 2>/dev/null; then echo wired; fi; '
+    + 'if sed "s/^[[:space:]]*//; s/[[:space:]]*$//" "$HOME/.config/hypr/hyprland.lua" 2>/dev/null | grep -qxF "$5"; then echo wired; fi; '
     + 'if command -v pacman >/dev/null && command -v xdg-terminal-exec >/dev/null && test -f "$4"; then echo tools; fi; '
     + 'if v=$(pacman -Q omarchy-relaunch 2>/dev/null); then echo "version ${v#* }"; fi; '
     + 'if t=$(stat -c %i.%Z "$1" 2>/dev/null); then echo "stamp $t"; fi'

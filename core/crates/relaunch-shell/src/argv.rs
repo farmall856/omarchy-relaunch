@@ -78,15 +78,29 @@ pub fn is_relaunch_exec(exec: &str) -> bool {
     if leaf_for_exec(exec).is_some_and(|l| ours(&l)) {
         return true;
     }
-    let bare = |w: &str| {
-        w.trim_matches(|c| matches!(c, '\'' | '"' | ';' | '&' | '|' | '(' | ')' | '\\'))
-            .to_owned()
+    let boots = |words: &[String]| {
+        words
+            .iter()
+            .zip(words.iter().skip(1))
+            .any(|(a, b)| ours(basename(a)) && b == "boot")
     };
-    let words: Vec<String> = split_ifs(exec).iter().map(|w| bare(w)).collect();
-    words
+    let argv = split_stored(exec);
+    // Only a shell's script is read for words of its own; any other argument
+    // (a file name, a URL) is one word, whatever it says.
+    let script = argv
         .iter()
-        .zip(words.iter().skip(1))
-        .any(|(a, b)| ours(basename(a)) && b == "boot")
+        .zip(argv.iter().skip(1))
+        .zip(argv.iter().skip(2))
+        .find(|((sh, c), _)| matches!(basename(sh), "bash" | "sh" | "zsh" | "dash") && *c == "-c")
+        .map(|(_, script)| script);
+    boots(&argv)
+        || script.is_some_and(|script| {
+            let bare = |w: &String| {
+                w.trim_matches(|c| matches!(c, '\'' | '"' | ';' | '&' | '|' | '(' | ')'))
+                    .to_owned()
+            };
+            boots(&split_ifs(script).iter().map(bare).collect::<Vec<_>>())
+        })
 }
 
 #[cfg(test)]
@@ -110,6 +124,7 @@ mod tests {
             "code /home/u/.config/omarchy-relaunch/config.json",
             "nvim /home/u/Projects/relaunch",
             "relaunchy boot",
+            "nvim 'relaunch boot notes.txt'",
         ] {
             assert!(!is_relaunch_exec(other), "{other}");
         }
