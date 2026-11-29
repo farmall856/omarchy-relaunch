@@ -18,6 +18,7 @@
 #   action by commit
 #   the polkit rule, executed (authorize and purge: AUTH_SELF or NO)
 #   qmllint on the panel QML
+#   AGENTS.md is at most 150 lines and the docs it points to exist
 #   the live key store (/var/lib/omarchy-relaunch/<uid>) is unchanged by it all
 #   lint (shellcheck) STRICT on the shell that ships (the `relaunch` shim,
 #   install.sh) and the test tooling; REPORT-ONLY on the bash oracle and the
@@ -34,7 +35,7 @@ CORE="$ROOT/core"
 ORACLE="$ROOT/tests/oracle/relaunch"
 
 # Shell that must stay shellcheck-clean.
-SHELLCHECK_STRICT=(relaunch install.sh git-init.sh tests/gate.sh tests/check-notices.sh tests/capture-test.sh tests/hooks-test.sh tests/install-test.sh tests/anchor-lua-test.sh tests/live-list.sh tests/differential.sh tests/differential/world.sh tests/restore-parity.sh tests/pkgbuild-test.sh packaging/boot-tools.sh packaging/pin-release.sh tests/boot-tools-test.sh)
+SHELLCHECK_STRICT=(relaunch install.sh git-init.sh tests/gate.sh tests/check-notices.sh tests/check-docs.sh tests/capture-test.sh tests/hooks-test.sh tests/install-test.sh tests/anchor-lua-test.sh tests/live-list.sh tests/differential.sh tests/differential/world.sh tests/restore-parity.sh tests/pkgbuild-test.sh packaging/boot-tools.sh packaging/pin-release.sh tests/boot-tools-test.sh)
 # Reported, not enforced (see header).
 SHELLCHECK_REPORT=(tests/oracle/relaunch tests/relaunch-test.sh)
 
@@ -159,6 +160,9 @@ for f in "${SHELLCHECK_REPORT[@]}"; do
   n="$(cd "$ROOT" && shellcheck -f gcc "$f" 2>/dev/null | wc -l || true)"
   printf '    %-24s %s findings\n' "$f" "$n"
 done
+
+step "AGENTS.md is short and its links resolve"
+"$ROOT/tests/check-docs.sh"
 
 step "the live key store is untouched"
 [[ "$(live_store)" == "$LIVE_STORE_BEFORE" ]] \

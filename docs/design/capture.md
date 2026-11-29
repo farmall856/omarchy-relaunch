@@ -27,7 +27,7 @@
   a URL — `/` → `_` is lossy, so `/foo/bar` and `/foo_bar` collide. Query and
   fragment are excluded because Chromium discards them; an empty path and `/`
   are already identical at the source. This is a deterministic exception to
-  the rule above, not a softening of it: it reconnects an exact app-mode
+  the rule against reverse lookups, not a softening of it: it reconnects an exact app-mode
   identity to the exact user-maintained launcher that produced it, rather
   than inferring an executable from a cosmetic `Name`. The tier sits after
   the exact `StartupWMClass` and desktop-id matches and before `Name`.

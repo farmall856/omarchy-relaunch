@@ -31,10 +31,6 @@ interchangeable, and the split is deliberate:
 | Sol | `opencode` (GPT 5.4) | Review only. Reads diffs, reports findings. Never commits. |
 | Grok | `grok` | Review only. Same terms as Sol. |
 
-Grok was previously given implementation work and it was withdrawn after
-mistakes in the resolver. Do not hand a non-Claude agent an implementation
-task without the user saying so explicitly.
-
 **Every agent on this machine runs as the same Unix user and shares one `gh`
 token.** GitHub therefore cannot tell them apart — every issue, comment and
 push is attributed to `farmall856` regardless of which agent made it. Do not
@@ -85,6 +81,7 @@ touching the working tree.
 
 ## Agent roles on this project
 
+*Recorded as the user's. From agent memory, 2026-09-11.*
 
 On the Omarchy Relaunch project (`~/Projects/relauncher`, published as
 `github.com/farmall856/omarchy-relaunch`), the user runs several coding agents side by side in
@@ -105,5 +102,6 @@ with the user before assuming any other model should start making changes.
 
 ## Confirm before relaying to Grok's pane
 
+*Recorded as the user's. From agent memory, 2026-09-11.*
 
 When collaborating with Grok (running in a herdr pane, e.g. `w1:p4`, on shared projects like the Omarchy relauncher), do not independently approve a design or fix and relay that approval to Grok's pane. Verifying a claim against the actual filesystem or code unprompted is fine, but the resulting verdict and any "go ahead and implement" instruction must be shown to the user first, and only sent to Grok after the user explicitly confirms — even when earlier turns in the same session established a habit of relaying findings or corrections without asking each time. The user drew this line explicitly after independent verification of a proposed fix was followed by an unprompted "go ahead and implement" message sent straight to Grok's pane: "stop telling grok what to do before I confirm it." Present the analysis and the proposed message to the user, then wait for confirmation, before using `herdr pane run` (or equivalent) to direct Grok's next step.

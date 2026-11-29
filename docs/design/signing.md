@@ -29,6 +29,8 @@ the user has to try again. It cannot get anything added to the list that way.
 The alternative, refusing a removal while a change is pending, let such a
 program block removals for as long as it liked.
 
+## Rules
+
 - **The approval dialog shows `relaunchd`'s words.** `diff::prompt` is one
   line of at most `MAX_PROMPT_BYTES`, because Omarchy's dialog shows one line
   and cuts the middle out of a longer one. The check code comes first; names

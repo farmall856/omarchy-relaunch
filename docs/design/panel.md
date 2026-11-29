@@ -56,7 +56,7 @@ Mirror `omarchy.clock` / `omarchy.weather`:
   (user plugin dir hot-reloads on save; this tree does not). A new `kinds`
   entry needs `omarchy restart shell`.
 
-Do not edit `/usr/share/omarchy/`. Read it for the plugin contract.
+## Rows
 
 - **There is no correlation between entries and startup lines.** Earlier
   versions stored `startupKeys` on each entry so `o.launch_on_start("brave")`

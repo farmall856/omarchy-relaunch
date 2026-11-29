@@ -9,6 +9,9 @@ This folder is the source tree. The public repo is
 `io.github.laytonf.relaunch`. Do not rename the id without updating
 `manifest.json`, QML `moduleName`, `install.sh`, and `git-init.sh`.
 
+This file holds what every task needs. The rest is in the files below: **read
+the matching one before changing that area.** Each rule has one home. Add new
+ones there, not here; the gate fails if this file passes 150 lines.
 
 ## Read first
 
@@ -56,22 +59,14 @@ bookkeeping, check it against the four statements above. If it exists to cope wi
 application or a hand-edited config, it is almost certainly over-built. Propose the smaller thing,
 or nothing.
 
-## Invariants
+## Rules for every task
 
-- **Stored data must be visible and manageable by the user.** Everything
-  Relaunch keeps on disk has to be inspectable and editable through the
-  panel. Data recorded outside that surface is not acceptable no matter how
-  useful it would be, and window titles are the sensitive case — they carry
-  document names, URLs, email subjects and chat contacts, unlike the class
-  names in the entry list. Any new persisted field owes an answer to "where
-  does the user see and manage this?" before it is added. Capture must be
-  something the user initiated; no background sampling, no timers, no daemon.
-- **Relaunch is best-effort, not mission critical.** In the user's words: it
-  "mostly restores your desired window config and if it doesn't then the
-  fallback is to do what you would have done anyway. Nothing lost." So a
-  feature that trades user control, privacy or predictability for more
-  complete restoration loses that trade. Degrade gracefully instead of
-  reaching for more data.
+- **Store only data the user can see and manage in the panel.** Capture only
+  when the user asks: no background sampling, timers or recorder. Any new
+  stored field owes an answer to "where does the user see and manage this?",
+  and needs a feature that reads it (`docs/decisions.md`).
+- **User control, privacy and predictability beat a more complete restore.**
+  Degrade gracefully instead of reaching for more data.
 - **Nothing unsigned launches, and only `relaunchd` signs.** The caller's uid
   comes from D-Bus, never from an argument. An expanding change or a purge
   needs a fresh `auth_self`.
@@ -79,6 +74,18 @@ or nothing.
   inventory and written by nothing: no command, flag or confirmation edits it.
   Relaunch is not an autostart manager. Adding any write path here is a scope
   change, not a feature.
+- **Clean removal is the one guarantee.** Anything new that is written must be
+  removed by uninstall (`docs/design/files-and-removal.md`).
+- **A change can be lost between signing and saving. That limit is decided:**
+  do not reopen it (`docs/design/signing.md`).
+- **Every QML `Text` sets `textFormat: Text.PlainText`**
+  (`docs/design/panel.md`).
+- **Never edit `/usr/share/omarchy/`.** Read it for the plugin contract.
+- **Only Claude writes code; other agents review.** The user merges, and no
+  agent pushes to `main` (`docs/contributing.md`).
+- **The user's stated decisions are the authority.** Many rules in these files
+  were written by agents. Check where one came from before calling it the
+  user's (`docs/decisions.md`).
 
 ## Build, test, install
 

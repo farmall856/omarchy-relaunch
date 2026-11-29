@@ -1,19 +1,47 @@
 # Decisions
 
-- **No speculative persistence.** If no defined feature consumes a field, it
-  is not stored. `config.json` briefly carried a `windows` array recording
-  every observed window, written on every save and read by nothing, kept only
-  so a hypothetical per-window feature would find data waiting. It was
-  removed. A field nobody reads still has to be normalized, carried through
-  every command that rewrites the config, kept out of the pins, migrated, and
-  tested — all to guarantee behaviour for a consumer that may never exist,
-  and whose real requirements would probably not match the guess. Add the
-  field back when the feature is scoped; the data is cheap to recapture and
-  the invariants are not. This is the write-side counterpart to the rule
-  above: do not store what nothing reads, and do not resolve at display time
-  what should have been resolved at save time.
+Why things are the way they are. Each entry says where it comes from:
+
+- **Recorded as the user's**: the entry says the user decided it, or quotes
+  them. Their quoted words are never edited.
+- **Origin unknown**: nothing records who decided it.
+
+Every agent commits under the user's name, so a commit's author is not
+evidence. A rule in another file with no origin given counts as unknown.
+
+Recorded as the user's, and kept with their subject:
+
+- A change lost between signing and saving is an accepted limit (2026-11-29):
+  `docs/design/signing.md`.
+- The approval dialog shows a summary and a check code (2026-11-29):
+  `docs/design/signing.md`.
+- Removal takes the user's part first, the shim can do it without the engine,
+  and removing the package deletes the keys (2026-11-29):
+  `docs/design/files-and-removal.md`.
+
+## No speculative persistence
+
+*Recorded as the user's: removing the `windows` array, and not storing a field
+no feature reads. The rest of the reasoning: origin unknown.*
+
+If no defined feature consumes a field, it
+is not stored. `config.json` briefly carried a `windows` array recording
+every observed window, written on every save and read by nothing, kept only
+so a hypothetical per-window feature would find data waiting. The user had
+it removed. A field nobody reads still has to be normalized, carried through
+every command that rewrites the config, kept out of the pins, migrated, and
+tested — all to guarantee behaviour for a consumer that may never exist,
+and whose real requirements would probably not match the guess. Add the
+field back when the feature is scoped; the data is cheap to recapture and
+the invariants are not. In
+short: do not store what nothing reads, and do not resolve at display time
+what should have been resolved at save time.
 
 ## Session snapshot — removed
+
+*Recorded as the user's: removing the hook. Rejecting the timer: see "Relaunch
+only stores data the user can see". Removing the old unit's teardown: origin
+unknown.*
 
 `snapshot-hook` is gone: no systemd unit, no `--enable`/`--disable`, no
 pre-shutdown trigger. It was removed on the user's decision, for two
@@ -27,8 +55,8 @@ is a design error, not a tuning problem: ordering later moves further past
 the clients, ordering earlier means the session has not begun shutting down.
 
 More importantly, it recorded window titles to disk on a schedule the user
-neither saw nor controlled. See "Stored data must be visible and
-manageable" above. A periodic systemd timer was considered as the
+neither saw nor controlled. See "Relaunch only stores data the user can
+see" below. A periodic systemd timer was considered as the
 replacement and **rejected on the same grounds** — a timer plus a oneshot
 avoids the letter of the no-daemon rule while being exactly the background
 recorder the principle forbids. Do not propose it again.
@@ -45,13 +73,9 @@ submission. The engine now contains no reference to systemd at all, and a test
 asserts that. Do not reintroduce one: a feature that needs a per-user unit needs
 its own justification. (`relaunchd`'s D-Bus-activated unit is the package's.)
 
-
----
-
-# Working agreements (migrated from agent memory, 2026-09-11)
-
 ## Relaunch only stores data the user can see
 
+*Recorded as the user's. From agent memory, 2026-09-11.*
 
 In the Omarchy Relaunch project (`~/Projects/relauncher`), the user has stated a product principle
 that governs what the application is allowed to keep on disk: **the data Relaunch stores should
@@ -87,28 +111,17 @@ one such mechanism with another without justifying the replacement on its own me
 analysis shows a safeguard defends only against situations the user has placed out of scope, say
 so plainly rather than preserving it because it already exists.
 
-The user has stated the project's contract in full, and it bounds how much engineering any
-problem deserves. Relaunch makes a **best effort** to launch the user's chosen applications into
-their workspaces. It cannot control how those applications behave at startup, and does not try to:
-when an application does not come back correctly, the user's remedy is to stop launching that
-application through Relaunch, not for Relaunch to grow machinery to compensate. Edits a user makes
-outside Relaunch's own UI are not Relaunch's concern. **The only guarantee Relaunch offers is that
-uninstalling it completely removes its own files and restores Hyprland to the state it was found
-in.**
+The user has stated the project's contract in full. It is "What Relaunch promises" in
+`AGENTS.md`, and it bounds how much engineering any problem deserves.
 
 Use this to size solutions. When a proposal adds locking, retries, reconciliation or parsing to
 cope with an application misbehaving or a config being hand-edited, it is almost certainly
 over-built: say so and propose the smaller thing, or nothing. The user pushed back on exactly this
 after several review rounds went into "forcing a technically complex solution to a minor problem."
 
-The same principle rules out storing data speculatively. Relaunch's `config.json` carried a
-`windows[]` array that nothing read, kept only so that a hypothetical future per-window feature
-would have real data to work with. The user had it removed: if no defined feature consumes a
-field, it should not be persisted, and it can be added back when that feature actually exists.
-Do not persist state in anticipation of work that has not been scoped.
-
 ## Maximum-fidelity restoration
 
+*Recorded as the user's. From agent memory, 2026-09-11.*
 
 Relaunch (`~/Projects/relauncher`, published as `github.com/farmall856/omarchy-relaunch`)
 is an Omarchy bar-widget plugin that restores the app→workspace layout after a reboot
@@ -133,8 +146,9 @@ A related scope decision from the same conversation: Relaunch restores one layou
 is deliberately not a project switcher. Do not add multiple named presets, even though
 an adjacent third-party plugin (`monswiklund/omarchy-workspace-presets`) works that way.
 
-## Invariants in this file may be agent-authored
+## Rules in these files may be agent-authored
 
+*Recorded as the user's. From agent memory, 2026-09-11, when every rule was in `AGENTS.md`.*
 
 In the Omarchy relauncher project (`~/Projects/relauncher`), and in similar projects where
 coding agents have written the documentation, the contents of `AGENTS.md` — including lines

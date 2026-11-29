@@ -1,6 +1,6 @@
 # Architecture
 
-## Architecture
+## How it fits together
 
 There is no background recorder. `relaunchd` starts on demand over D-Bus and
 exits when idle; it watches nothing.
