@@ -1,8 +1,9 @@
 # Relaunch — working notes for Claude
 
-Read `AGENTS.md` for the invariants, the QML conventions and the
-build/test/install commands, and do not restate them here. Where it and the
-code disagree, the code is right.
+Read `AGENTS.md` first. It holds the rules for every task and the build and
+test commands. Its table says which file in `docs/` to read before changing an
+area; each rule has one home, so do not restate them here. Where a document
+and the code disagree, the code is right.
 
 ## What the code is
 
