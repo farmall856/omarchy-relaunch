@@ -1,0 +1,109 @@
+# Contributing
+
+## Repo / publish
+
+Published at `github.com/farmall856/omarchy-relaunch` (public). Trunk is
+`main`; feature work happens on a branch and lands through a pull request.
+
+Marketplace submit:
+https://github.com/HANCORE-linux/omarchy-plugin-marketplace/issues/new?template=submit-plugin.yml
+
+That marketplace repo is someone else's — the account here has `pull` but not
+`push`, so submission is fork-and-PR, never a direct push.
+
+`.gitignore` already excludes generated `config.json` (and a leftover
+`relaunch.conf` name from older installs). Keep it that way.
+
+CI is one workflow, `.github/workflows/release.yml`. A pushed version tag builds
+the package and attaches it to a **draft** release. It never replaces a
+published one. No workflow runs the tests or reviews a pull request: run the
+gate by hand. The `gh` token on this machine has had no `workflow` scope, so
+a push that changes that file may be refused.
+
+## Working with other agents
+
+Several agents run side by side in herdr panes on this machine. They are not
+interchangeable, and the split is deliberate:
+
+| Agent | Kind | Role |
+|---|---|---|
+| Claude | `claude` | **The only agent that writes code.** Implements, commits, opens PRs. |
+| Sol | `opencode` (GPT 5.4) | Review only. Reads diffs, reports findings. Never commits. |
+| Grok | `grok` | Review only. Same terms as Sol. |
+
+Grok was previously given implementation work and it was withdrawn after
+mistakes in the resolver. Do not hand a non-Claude agent an implementation
+task without the user saying so explicitly.
+
+**Every agent on this machine runs as the same Unix user and shares one `gh`
+token.** GitHub therefore cannot tell them apart — every issue, comment and
+push is attributed to `farmall856` regardless of which agent made it. Do not
+rely on GitHub identity to know who did what; say so in the text. It also
+means any agent *can* push to `main` or close any issue. Do not.
+
+### The loop
+
+Review has to survive a context compaction, so it lives on the pull request,
+not in a terminal pane.
+
+```bash
+# Claude, after the work is committed
+gh pr create --base main --fill
+
+# Sol / Grok, reviewing
+gh pr diff <n>                                  # the change
+gh pr view <n>                                  # intent
+gh pr review <n> --comment --body "..."         # findings go HERE
+
+# Claude, folding review back in
+gh pr view <n> --comments
+```
+
+Rules:
+
+- **Do not merge your own pull request.** The user merges. A reviewer's
+  approval is advice, not a gate that anyone but the user may clear.
+- Reference issues with a closing keyword in the PR body (`Closes #1`), not
+  only a bare `(#1)` in a commit subject — a bare reference links but never
+  closes, which is how eleven fixed issues stayed open.
+- Issues are the queue: `gh issue list --state open`. Findings that are not
+  being fixed in the current branch become issues, not PR comments on an
+  unrelated diff.
+
+### Worktrees
+
+A reviewer that runs `git checkout` or `git stash` in the shared checkout
+destroys whatever the implementer has not committed yet. Read-only *intent*
+is not read-only *behaviour*. Give each non-implementing agent its own tree:
+
+```bash
+git worktree add --detach ~/Projects/rl-review origin/main
+```
+
+Separate index, shared object store, and it can check out anything without
+touching the working tree.
+
+## Agent roles on this project
+
+
+On the Omarchy Relaunch project (`~/Projects/relauncher`, published as
+`github.com/farmall856/omarchy-relaunch`), the user runs several coding agents side by side in
+herdr but does not treat them as interchangeable workers. The division of labour is deliberate:
+**Claude is the only agent that writes code.** Other models are used for review and analysis only.
+
+"Sol" is the user's name for **a GPT-5 series model running in the `opencode` agent kind** (the
+pane banner has read both 5.4 and 5.6, so do not rely on a specific version), and the user
+describes using it strictly for review, never for changes. Herdr has no `sol` agent kind — look for
+`opencode` in `herdr agent list` instead. Grok was previously given implementation work and the
+user ended that session because, in their words, "his code mistakes in the critical area were not
+acceptable," which is the background to the reviewer-only stance for non-Claude models.
+
+When proposing any multi-agent workflow for this project, do not hand write access, branches, or
+implementation tasks to the non-Claude agents by default. Give them the reviewer role — reading
+diffs and pull requests and reporting findings — and route the actual edits to Claude. Confirm
+with the user before assuming any other model should start making changes.
+
+## Confirm before relaying to Grok's pane
+
+
+When collaborating with Grok (running in a herdr pane, e.g. `w1:p4`, on shared projects like the Omarchy relauncher), do not independently approve a design or fix and relay that approval to Grok's pane. Verifying a claim against the actual filesystem or code unprompted is fine, but the resulting verdict and any "go ahead and implement" instruction must be shown to the user first, and only sent to Grok after the user explicitly confirms — even when earlier turns in the same session established a habit of relaying findings or corrections without asking each time. The user drew this line explicitly after independent verification of a proposed fix was followed by an unprompted "go ahead and implement" message sent straight to Grok's pane: "stop telling grok what to do before I confirm it." Present the analysis and the proposed message to the user, then wait for confirmation, before using `herdr pane run` (or equivalent) to direct Grok's next step.

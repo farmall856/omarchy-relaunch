@@ -1,0 +1,46 @@
+# Signing
+
+## Known limit: a change can be lost between signing and saving
+
+**Decided by the user; do not reopen it in a review.** `relaunchd` does not
+keep the signed list. It returns the list once, and only `install-signed`
+saves it. If the panel, its helper or the session dies in between, that change
+is gone and `config.json` is one generation behind, so nothing launches at
+login. `list` reports `outOfDate`, the panel says the change was lost, and
+**Restore last saved list** (`propose --restore`) signs the list on disk again
+as a new generation. Its review shows every app as added, because `relaunchd`
+treats a base older than its current generation as empty.
+
+Until it is restored, the engine refuses edits built on the old list; Capture
+is allowed, because it replaces the list. One narrow race remains: a crash, then
+a new edit that passes that check, then the approval of the interrupted change
+arriving. The edit then signs over that change with no alert. It needs
+`relaunchd` to notice the dead helper only after the shell has restarted.
+
+Storing the list as root, and having `relaunchd` refuse an old base, were both
+put to the user, who set them aside.
+
+**A removal always goes through. Also decided by the user** (2026-11-29).
+Reduce does not evict another connection's pending change or cancel its
+dialog. It advances the generation, so `Authorize` refuses that change as
+stale, before the prompt if it can. A program running as the user can
+therefore make a pending approval go stale by removing or disabling a pin, and
+the user has to try again. It cannot get anything added to the list that way.
+The alternative, refusing a removal while a change is pending, let such a
+program block removals for as long as it liked.
+
+- **The approval dialog shows `relaunchd`'s words.** `diff::prompt` is one
+  line of at most `MAX_PROMPT_BYTES`, because Omarchy's dialog shows one line
+  and cuts the middle out of a longer one. The check code comes first; names
+  are shortened, quoted and escaped, `$` included (polkit expands `$(key)`);
+  commands never appear. The review's first line shows the same code. The
+  panel is user-writable, so the code helps only a user who compares the two.
+- **Once a change is sent for signing, its result is always handled.** After
+  Authorize, or once a reduce is sent, Cancel does not kill the helper. The
+  panel starts no other change until `install-signed` has finished, and shows
+  its failure as an error.
+- **`install-signed` installs only the committed generation**, when it can
+  read it, and holds a lock on the config directory throughout. It compares
+  with `public.json`, not with `config.json`: generations restart after a purge.
+- **`propose` and `list` write nothing.** Only `install-signed` creates
+  launchers or deletes ones no pin names.
