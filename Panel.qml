@@ -920,10 +920,13 @@ Panel {
     Column {
       id: captureText
       anchors.centerIn: parent
+      width: parent.width - Style.space(16)
       spacing: Style.space(2)
       Text {
         textFormat: Text.PlainText
-        anchors.horizontalCenter: parent.horizontalCenter
+        width: parent.width
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.WordWrap
         text: root.busy || root.committing ? "Working…" : capture.label
         color: root.ink
         font.family: root.bar ? root.bar.fontFamily : Style.font.family
@@ -932,7 +935,9 @@ Panel {
       }
       Text {
         textFormat: Text.PlainText
-        anchors.horizontalCenter: parent.horizontalCenter
+        width: parent.width
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.WordWrap
         text: capture.subline
         color: root.ink
         opacity: 0.65
@@ -1211,7 +1216,7 @@ Panel {
             }
             CaptureButton {
               label: "Add windows not in Relaunch"
-              subline: "Adds the open windows listed below as not in Relaunch. Changes nothing else."
+              subline: "Adds open apps not listed. Changes nothing else."
               onActivated: root.txn.startMerge()
             }
 

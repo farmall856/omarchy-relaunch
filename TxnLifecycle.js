@@ -360,7 +360,7 @@ function create(fx) {
       if (!c || c.kind !== "commit" || !live(c.attempt) || s.review === null || s.authorizing) return
       fx.writeCommit(c.attempt, '{"decision":"authorize"}\n')
       s.authorizing = true
-      s.status = "Confirm in the system dialog to finish."
+      s.status = "Confirm in the system dialog to finish, or press Escape there to cancel."
       s.statusIsError = false
       render()
     },
@@ -378,7 +378,7 @@ function create(fx) {
       if (s.authorizing && !s.resolved) {
         if (s.cancelAsked) return
         s.cancelAsked = true
-        s.status = "Your approval was already sent. Cancel in the system dialog to stop this change."
+        s.status = "Your approval was already sent. Press Escape in the system dialog to stop this change."
         s.statusIsError = false
         render()
         return

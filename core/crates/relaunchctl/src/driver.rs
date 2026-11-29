@@ -75,6 +75,10 @@ const BUSY: &str =
 /// at once), or the lease ran out.
 const STALE: &str = "Nothing was saved: your boot list changed while this was waiting, or the approval took too long. Try again.";
 
+/// relaunchd's `EngineError::AuthDenied`: the dialog was cancelled, or the
+/// credential was wrong.
+const DENIED: &str = "It was not approved, so nothing was changed.";
+
 /// Whether relaunchd refused because a transaction is open (its
 /// `EngineError::Busy`, which ends the D-Bus error's text).
 fn is_busy(error: &str) -> bool {
@@ -184,6 +188,7 @@ where
             Outcome::Committed
         }
         Err(e) if e.ends_with("Stale") => fail(out, STALE.to_owned()).await,
+        Err(e) if e.ends_with("AuthDenied") => fail(out, DENIED.to_owned()).await,
         Err(e) => fail(out, format!("authorize failed: {e}")).await,
     }
 }
@@ -492,7 +497,7 @@ mod tests {
     }
 
     /// A service whose Reduce never answers, or one that refuses everything
-    /// (but prepares when the refusal is for a stale transaction).
+    /// (but prepares when the refusal is Authorize's).
     struct Reducer(Option<&'static str>);
     impl Service for Reducer {
         fn prepare(
@@ -501,7 +506,7 @@ mod tests {
             _p: Vec<u8>,
         ) -> impl Future<Output = Result<(Vec<u8>, String, String, String), String>> {
             let e = self.0.unwrap_or_default();
-            std::future::ready(if e.ends_with("Stale") {
+            std::future::ready(if e.ends_with("Stale") || e.ends_with("AuthDenied") {
                 Ok((vec![1; 16], String::new(), String::new(), String::new()))
             } else {
                 Err(e.to_owned())
@@ -535,10 +540,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn busy_and_stale_are_reported_in_plain_words() {
+    async fn busy_stale_and_denied_are_reported_in_plain_words() {
         for (error, plain) in [
             ("org.freedesktop.DBus.Error.Failed: Busy", BUSY),
             ("org.freedesktop.DBus.Error.Failed: Stale", STALE),
+            ("org.freedesktop.DBus.Error.Failed: AuthDenied", DENIED),
         ] {
             let frames = format!("{PREPARE}{{\"decision\":\"authorize\"}}\n");
             let mut input = frames.as_bytes();
