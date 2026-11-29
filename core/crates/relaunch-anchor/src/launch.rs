@@ -116,7 +116,8 @@ pub fn launchable(spawn: &Spawn, path: &str) -> Result<(), String> {
 }
 
 /// Start a verified spawn under `wrapper` (`uwsm-app`), as `wrapper -- argv…`
-/// in the signed `cwd`: the wrapper is a prefix outside the signature, and the
+/// in the signed `cwd`, or in the anchor's own directory when that one is no
+/// longer there: the wrapper is a prefix outside the signature, and the
 /// `--` keeps it from reading the command's own options. The environment is
 /// inherited but `BASH_ENV`. Only when the wrapper could not be started at all
 /// (missing, not executable: `spawn` fails before anything runs) is the argv
@@ -130,10 +131,11 @@ pub fn spawn(spawn: &Spawn, wrapper: &Path) -> Result<Child, String> {
     let Some((program, args)) = spawn.argv.split_first() else {
         return Err("empty argv".to_string());
     };
+    let cwd = spawn.cwd.as_deref().filter(|d| Path::new(d).is_dir());
     let command = |program: &OsStr, args: &[&OsStr]| {
         let mut c = Command::new(program);
         c.args(args).env_remove("BASH_ENV");
-        if let Some(dir) = &spawn.cwd {
+        if let Some(dir) = cwd {
             c.current_dir(dir);
         }
         c

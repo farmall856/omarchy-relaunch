@@ -9,7 +9,7 @@
 )]
 
 use relaunch_core::{Entry, ExecSource, Launcher, Provenance, SignedConfig, SIGNED_SCHEMA_VERSION};
-use relaunchd::diff::{compute, escape, DiffError, APPROVE_PROMPT, MAX_CHANGED};
+use relaunchd::diff::{compute, escape, DiffError, MAX_CHANGED, MAX_PROMPT_BYTES};
 
 fn cfg(entries: Vec<Entry>) -> SignedConfig {
     SignedConfig {
@@ -221,7 +221,8 @@ fn the_summary_names_every_app_that_will_open_by_label_and_workspace() {
     let d = compute(&base, &prop, "deadbeef").unwrap();
     assert_eq!(
         d.summary,
-        "Relaunch will open these 3 apps at login:\n\
+        "Check code: deadbeef. The system dialog must show the same code.\n\
+         Relaunch will open these 3 apps at login:\n\
          \x20 chat.example \u{2014} workspace 1 (new)\n\
          \x20 Proton Pass \u{2014} workspace 4 (changed)\n\
          \x20 Google Maps \u{2014} workspace 8\n\
@@ -233,7 +234,10 @@ fn the_summary_names_every_app_that_will_open_by_label_and_workspace() {
         !d.summary.contains("something-else"),
         "no exec in the summary"
     );
-    assert_eq!(d.prompt, APPROVE_PROMPT);
+    assert_eq!(
+        d.prompt,
+        "Relaunch deadbeef: opens 3 apps at login, stops 2; new or changed: \"chat.example\", \"Proton Pass\""
+    );
     assert!(
         !d.prompt.contains("something-else"),
         "no exec in the prompt"
@@ -252,15 +256,16 @@ fn the_summary_escapes_a_label_and_lists_many_apps() {
         "d",
     )
     .unwrap();
-    assert_eq!(d.summary.lines().count(), 2, "{}", d.summary);
+    assert_eq!(d.summary.lines().count(), 3, "{}", d.summary);
     assert!(d.summary.contains("A\\x0a  Fake"), "{}", d.summary);
 
     let many: Vec<Entry> = (0..20)
         .map(|i| app(&format!("c{i:02}"), &"L".repeat(300), 1))
         .collect();
     let d = compute(&cfg(vec![]), &cfg(many), "d").unwrap();
-    assert_eq!(d.prompt, APPROVE_PROMPT);
-    assert_eq!(d.summary.lines().count(), 21);
+    assert!(d.prompt.ends_with(" and 18 more"), "{}", d.prompt);
+    assert!(d.prompt.len() <= MAX_PROMPT_BYTES, "{}", d.prompt);
+    assert_eq!(d.summary.lines().count(), 22);
 }
 
 #[test]
@@ -269,7 +274,39 @@ fn the_summary_says_when_nothing_will_open() {
     let d = compute(&base, &cfg(vec![]), "d").unwrap();
     assert_eq!(
         d.summary,
-        "Relaunch will open no apps at login.\nIt will no longer open:\n  A \u{2014} workspace 1"
+        "Check code: d. The system dialog must show the same code.\n\
+         Relaunch will open no apps at login.\nIt will no longer open:\n  A \u{2014} workspace 1"
     );
-    assert_eq!(d.prompt, APPROVE_PROMPT);
+    assert_eq!(d.prompt, "Relaunch d: opens 0 apps at login, stops 1");
+}
+
+#[test]
+fn a_name_cannot_break_the_prompt() {
+    let code = "0123-4567-89ab-cdef";
+    let one = |label: &str| {
+        compute(&cfg(vec![]), &cfg(vec![app("x", label, 1)]), code)
+            .unwrap()
+            .prompt
+    };
+    // polkit expands $(key) in a message.
+    let p = one("$(polkit.msg)");
+    assert!(!p.contains('$'), "{p}");
+    let p = one("a\" b\nc");
+    assert!(!p.contains('\n') && p.matches('"').count() == 2, "{p}");
+    // The longest prompt: every part present, both names at their cap.
+    let mut base = cfg((0..64).map(|i| app(&format!("o{i}"), "O", 1)).collect());
+    base.pre_launch_ms = 9;
+    for label in ["W".repeat(300), "\"".repeat(300), "\u{e9}".repeat(90)] {
+        let many = (0..64).map(|i| app(&format!("o{i}"), &label, 1)).collect();
+        let p = compute(&base, &cfg(many), code).unwrap().prompt;
+        assert!(
+            p.starts_with("Relaunch 0123-4567-89ab-cdef: opens 64"),
+            "{p}"
+        );
+        assert!(
+            p.is_ascii() && p.len() <= MAX_PROMPT_BYTES,
+            "{} {p}",
+            p.len()
+        );
+    }
 }

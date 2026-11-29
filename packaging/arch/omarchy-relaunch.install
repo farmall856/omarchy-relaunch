@@ -21,3 +21,16 @@ post_upgrade() {
     it keeps working unchanged.
 EOF
 }
+
+# Removal only: an upgrade does not run this, so keys and signed lists survive
+# it. A relaunchd still running can sign nothing more: its polkit actions went
+# with the package, and its keys go here.
+post_remove() {
+  rm -rf /var/lib/omarchy-relaunch
+  cat <<'EOF'
+==> Relaunch's signing keys (/var/lib/omarchy-relaunch) are deleted.
+    Each user who still has Relaunch can remove the rest of it with:
+        relaunch uninstall --yes
+    The line it leaves in a hyprland.lua does nothing without this package.
+EOF
+}

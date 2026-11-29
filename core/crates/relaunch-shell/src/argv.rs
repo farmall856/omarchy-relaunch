@@ -69,8 +69,49 @@ pub fn leaf_from_argv(argv: &[String]) -> Option<String> {
 }
 
 /// A command that is Relaunch itself (its boot hook): never inventoried as a
-/// startup app, never launched by boot (that would recurse).
+/// startup app, never launched by boot (that would recurse). Either its
+/// program is Relaunch, or it runs `relaunch boot` behind something else; a
+/// command that only mentions Relaunch (a URL, a file to edit) is not.
 #[must_use]
 pub fn is_relaunch_exec(exec: &str) -> bool {
-    exec.contains("omarchy-relaunch") || split_ifs(exec).iter().any(|w| basename(w) == "relaunch")
+    let ours = |name: &str| matches!(name, "relaunch" | "relaunch-anchor");
+    if leaf_for_exec(exec).is_some_and(|l| ours(&l)) {
+        return true;
+    }
+    let bare = |w: &str| {
+        w.trim_matches(|c| matches!(c, '\'' | '"' | ';' | '&' | '|' | '(' | ')' | '\\'))
+            .to_owned()
+    };
+    let words: Vec<String> = split_ifs(exec).iter().map(|w| bare(w)).collect();
+    words
+        .iter()
+        .zip(words.iter().skip(1))
+        .any(|(a, b)| ours(basename(a)) && b == "boot")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_relaunch_exec;
+
+    #[test]
+    fn only_a_command_that_runs_relaunch_is_relaunch() {
+        for ours in [
+            "relaunch boot",
+            "/usr/lib/omarchy-relaunch/relaunch-anchor boot",
+            "uwsm-app -- relaunch boot",
+            "bash -c 'relaunch boot'",
+            "bash -c 'sleep 1; relaunch boot'",
+            "xdg-terminal-exec /home/u/.local/bin/relaunch boot",
+        ] {
+            assert!(is_relaunch_exec(ours), "{ours}");
+        }
+        for other in [
+            "omarchy-launch-webapp https://github.com/farmall856/omarchy-relaunch",
+            "code /home/u/.config/omarchy-relaunch/config.json",
+            "nvim /home/u/Projects/relaunch",
+            "relaunchy boot",
+        ] {
+            assert!(!is_relaunch_exec(other), "{other}");
+        }
+    }
 }

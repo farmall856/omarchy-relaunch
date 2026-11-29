@@ -218,9 +218,9 @@ impl Service {
         if base.len() > MAX_REQUEST_BYTES || ops.len() > MAX_REDUCE_OPS {
             return Err(fdo::Error::InvalidArgs("request too large".into()));
         }
-        let (uid, user, _sender) = Self::caller(conn, &hdr).await?;
+        let (uid, user, sender) = Self::caller(conn, &hdr).await?;
         let parsed = parse_reduce_ops(ops).map_err(|e| fdo::Error::InvalidArgs(e.into()))?;
-        self.run_blocking(move |eng| eng.reduce(uid, &user, &base, &parsed))
+        self.run_blocking(move |eng| eng.reduce(uid, &user, &sender, &base, &parsed))
             .await
     }
 

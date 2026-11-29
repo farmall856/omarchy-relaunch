@@ -63,17 +63,29 @@ impl Proc {
     }
 
     /// The argv of `pid`: NUL-separated words, an unterminated final chunk
-    /// dropped (bash `read -d ''`). `None` if unreadable or empty.
-    fn argv(&self, pid: u32) -> Option<Vec<String>> {
+    /// dropped (bash `read -d ''`). `Ok(None)` if unreadable or empty.
+    ///
+    /// # Errors
+    ///
+    /// [`NotText`] when it is not UTF-8: replacing its bytes would name
+    /// another file or argument.
+    fn read_argv(&self, pid: u32) -> Result<Option<Vec<String>>, NotText> {
         let file = match &self.fixture {
             Some(dir) => dir.join(pid.to_string()),
             None => PathBuf::from(format!("/proc/{pid}/cmdline")),
         };
-        let bytes = read_regular_capped(&file, MAX_FILE_BYTES).ok()?;
-        let text = String::from_utf8_lossy(&bytes);
+        let Ok(bytes) = read_regular_capped(&file, MAX_FILE_BYTES) else {
+            return Ok(None);
+        };
+        let text = String::from_utf8(bytes).map_err(|_| NotText)?;
         let mut words: Vec<String> = text.split('\0').map(String::from).collect();
         words.pop();
-        (!words.is_empty()).then_some(words)
+        Ok((!words.is_empty()).then_some(words))
+    }
+
+    /// [`Proc::read_argv`], `None` for every argv that cannot be used.
+    fn argv(&self, pid: u32) -> Option<Vec<String>> {
+        self.read_argv(pid).ok().flatten()
     }
 
     /// The parent pid, or 0 when unknown.
@@ -88,8 +100,9 @@ impl Proc {
 
     /// Visit `pid` and its ancestors, at most [`MAX_HOPS`], calling `visit` with
     /// each readable argv until it returns `Some`. The walk ends at the first
-    /// pid that is not on the host — before reading that pid's argv — and at a
-    /// pid with no (or a self-referencing) parent.
+    /// pid that is not on the host — before reading that pid's argv — at one
+    /// whose argv is not UTF-8 (its parent's is not its command), and at a pid
+    /// with no (or a self-referencing) parent.
     pub fn walk<T>(&self, pid: u32, mut visit: impl FnMut(&[String]) -> Option<T>) -> Option<T> {
         self.walk_pid(pid, |_, argv| visit(argv))
     }
@@ -106,7 +119,8 @@ impl Proc {
             if pid == 0 || !self.is_host(pid) {
                 return None;
             }
-            if let Some(found) = self.argv(pid).and_then(|argv| visit(pid, &argv)) {
+            let argv = self.read_argv(pid).ok()?;
+            if let Some(found) = argv.and_then(|argv| visit(pid, &argv)) {
                 return Some(found);
             }
             let next = self.ppid(pid);
@@ -120,7 +134,8 @@ impl Proc {
 
     /// What runs in the foreground of the terminal whose process is `pid`:
     /// the foreground process group of its child's controlling tty. `None`
-    /// when no host child with a tty is found or anything along the way is
+    /// when its children's ttys differ in that (several windows or tabs in one
+    /// process: nothing says which is this window's), when no host child with a tty is found or anything along the way is
     /// not a host process; [`Foreground::Shell`] when the terminal's own child
     /// is itself the foreground (nothing was started in it).
     ///
@@ -131,11 +146,15 @@ impl Proc {
         if pid == 0 || !self.is_host(pid) {
             return None;
         }
-        let (child, tpgid) = self
+        let mut on_ttys = self
             .children(pid)
             .into_iter()
             .filter(|&c| self.is_host(c))
-            .find_map(|c| self.tpgid(c).map(|t| (c, t)))?;
+            .filter_map(|c| self.tpgid(c).map(|t| (c, t)));
+        let (child, tpgid) = on_ttys.next()?;
+        if on_ttys.any(|(_, other)| other != tpgid) {
+            return None;
+        }
         if tpgid == child {
             return Some(Foreground::Shell { pid: child });
         }
@@ -277,8 +296,9 @@ impl Proc {
         u32::try_from(t).ok().filter(|&t| t > 0)
     }
 
-    /// The working directory of a host process, when it can be read and is
-    /// an absolute path. A fixture tree gives it as `<pid>.cwd`.
+    /// The working directory of a host process, when it can be read, is an
+    /// absolute path and still exists (the kernel names a deleted one
+    /// `/path (deleted)`). A fixture tree gives it as `<pid>.cwd`.
     #[must_use]
     pub fn cwd(&self, pid: u32) -> Option<String> {
         if pid == 0 || !self.is_host(pid) {
@@ -289,7 +309,8 @@ impl Proc {
                 .trim_end_matches('\n')
                 .to_owned(),
             None => std::fs::read_link(format!("/proc/{pid}/cwd"))
-                .ok()?
+                .ok()
+                .filter(|d| d.is_dir())?
                 .to_str()?
                 .to_owned(),
         };
@@ -319,6 +340,9 @@ pub enum Foreground {
         cwd: Option<String>,
     },
 }
+
+/// An argv that is not UTF-8.
+struct NotText;
 
 /// A foreground leader [`Proc::hidden_leader`] accepted.
 struct HiddenLeader {

@@ -9,26 +9,27 @@
 //   "missing"    the core is not installed: the explainer and the button
 //   "installing" the package install runs in a visible terminal
 //   "wiring"     the core is in; `ensure-hooks --anchor` runs
-//   "unwired"    the core is in but wiring failed: the button retries it
+//   "unwired"    the core is in but its login line is not (wiring failed, or
+//                was never done): the button wires it
 //   "ready"      the normal panel, with the Boot tools section
 // From "ready", the lifecycle (the normal panel stays up throughout):
 //   "checking-updates" the headless update check runs
 //   "update-available" the plugin pins a newer version than the installed
 //                one: the Update action
-//   "updating" / "reinstalling" / "uninstalling"
-//                the package change runs in a visible terminal; an update or
-//                reinstall then wires again, an uninstall ends in "missing"
+//   "updating" / "reinstalling"
+//                the package change runs in a visible terminal, then the
+//                login step is wired again
+// Removing the package is not offered here: it would leave this user's files
+// behind. "Remove relaunch permanently" removes those, then offers it.
 //
 // Only a probe of the installed files decides a terminal's attempt: a terminal
 // exits 0 even when the user aborted the build, so its exit is never the
 // result. The probe reports the files (core), the pacman version and a stamp
 // of relaunchd's file (new on every reinstall): an update is done when the
-// version changed, a reinstall when the stamp did, an uninstall when the core
-// is gone.
+// version changed, a reinstall when the stamp did.
 //
 // fx = { probe(op), spawnInstall(op), spawnManage(op, kind), checkUpdates(op),
-//        spawnWire(op), ready(), render(s) }; kind is "update", "reinstall" or
-// "uninstall".
+//        spawnWire(op), ready(), render(s) }; kind is "update" or "reinstall".
 // Every reply carries the op it was started under; one from an op that is no
 // longer current (a straggling terminal, a probe overtaken by a newer one) is
 // ignored, so nothing fires twice.
@@ -52,7 +53,7 @@ function create(fx) {
     stamp: null,
     // { from, to } while "update-available".
     update: null,
-    // "reinstall" or "uninstall" while the panel asks first; "" otherwise.
+    // "reinstall" while the panel asks first; "" otherwise.
     confirm: "",
     // The version and stamp when a package change started.
     before: null,
@@ -61,7 +62,7 @@ function create(fx) {
   }
 
   // The terminal phases, and what each runs.
-  var TERMINAL = { installing: "install", updating: "update", reinstalling: "reinstall", uninstalling: "uninstall" }
+  var TERMINAL = { installing: "install", updating: "update", reinstalling: "reinstall" }
 
   function render() {
     fx.render(s)
@@ -84,7 +85,7 @@ function create(fx) {
     s.isError = !!isError
   }
 
-  var NOT_A_PACKAGE = "These boot tools were not installed by pacman (a development install), so Relaunch can't update, reinstall or remove them here."
+  var NOT_A_PACKAGE = "These boot tools were not installed by pacman (a development install), so Relaunch can't update or reinstall them here."
 
   // Start a package change in the terminal.
   function manage(kind, phase, text) {
@@ -100,7 +101,6 @@ function create(fx) {
 
   // Whether this probe shows the package change done.
   function changed(kind, r) {
-    if (kind === "uninstall") return !r.core
     if (!r.core) return false
     if (kind === "update") return !!r.version && r.version !== s.before.version
     return !!r.stamp && r.stamp !== s.before.stamp
@@ -140,7 +140,8 @@ function create(fx) {
       return true
     },
 
-    // r = { core: bool, canInstall: bool, version: string|null, stamp: string|null }
+    // r = { core: bool, wired: bool, canInstall: bool, version: string|null,
+    // stamp: string|null }; wired is whether hyprland.lua has the login line.
     probeEnded: function (op, r) {
       if (op !== s.op || !s.probing) return
       s.probing = false
@@ -152,14 +153,10 @@ function create(fx) {
       if (kind && kind !== "install") {
         var rr = { core: core, version: s.version, stamp: s.stamp }
         if (changed(kind, rr)) {
-          if (kind === "uninstall")
-            missing("Boot tools removed. Your saved layout and signing key are kept: Install boot tools brings them back.", false)
-          else wire(kind)
+          wire(kind)
         } else if (s.installEnded) {
-          if (!core && kind !== "uninstall")
+          if (!core)
             missing("The boot tools are no longer installed: the " + kind + " did not finish. Install them again.", true)
-          else if (kind === "uninstall")
-            ready("The boot tools are still installed. The removal did not finish; see the terminal window.", true)
           else ready("The " + kind + " did not finish; see the terminal window, then try again.", true)
         }
         render()
@@ -174,6 +171,14 @@ function create(fx) {
         // after the user asked for the install (Check again, once a detached
         // terminal finished): the wiring is still owed.
         if (s.phase === "missing") wire()
+        else if (r.wired === false && s.phase !== "unwired") {
+          // Never set up for this user, or the line has since gone: nothing
+          // would launch at login. The user's config is edited only on a click.
+          s.phase = "unwired"
+          s.confirm = ""
+          s.message = "The boot tools are installed, but the line that starts Relaunch at login is not in your hyprland.lua. Nothing launches until you finish setup."
+          s.isError = true
+        } else if (r.wired === true && s.phase === "unwired") ready("", false)
         else if (s.phase === "checking") s.phase = "ready"
       } else if (s.phase !== "missing") {
         missing("", false)
@@ -298,10 +303,8 @@ function create(fx) {
       return true
     },
 
-    // Reinstall and Uninstall ask first (confirm / cancelConfirm).
-    requestReinstall: function () { return this.ask("reinstall") },
-    requestUninstall: function () { return this.ask("uninstall") },
-    ask: function (what) {
+    // Reinstall asks first (confirm / cancelConfirm).
+    requestReinstall: function () {
       if (!manageable()) return false
       if (!s.version) {
         ready(NOT_A_PACKAGE, false)
@@ -313,17 +316,13 @@ function create(fx) {
         render()
         return false
       }
-      s.confirm = what
+      s.confirm = "reinstall"
       render()
       return true
     },
     confirm: function () {
-      var what = s.confirm
-      if (what === "" || !manageable()) return false
-      if (what === "reinstall")
-        manage("reinstall", "reinstalling", "Reinstalling in the terminal window. Enter your password there when asked.")
-      else
-        manage("uninstall", "uninstalling", "Removing the boot tools in the terminal window. Enter your password there when asked.")
+      if (s.confirm === "" || !manageable()) return false
+      manage("reinstall", "reinstalling", "Reinstalling in the terminal window. Enter your password there when asked.")
       render()
       return true
     },

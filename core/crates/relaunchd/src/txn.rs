@@ -79,11 +79,20 @@ impl Transaction {
 }
 
 /// Digest bound into the transaction over the exact canonical bytes that will
-/// be signed. The panel echoes a short form so the surfaces agree.
+/// be signed. [`check_code`] is the form people compare.
 #[must_use]
 pub fn digest_of(proposal: &SignedConfig) -> [u8; 32] {
     let bytes = relaunch_core::canonical_bytes(proposal);
     Sha256::digest(bytes).into()
+}
+
+/// The first 64 bits of `digest`, as four groups of hex: shown in both the
+/// review and the credential prompt. Long enough that a different change with
+/// the same code cannot practically be searched for.
+#[must_use]
+pub fn check_code(digest: &[u8; 32]) -> String {
+    let groups: Vec<String> = digest.chunks(2).take(4).map(hex::encode).collect();
+    groups.join("-")
 }
 
 /// A fresh 128-bit random id.

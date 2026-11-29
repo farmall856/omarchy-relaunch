@@ -259,10 +259,18 @@ pub fn ensure_hooks(env: &Env) -> Result<(), String> {
     Ok(())
 }
 
-/// The durable deletion of this user's root signing state, when the authority
-/// service is installed.
+/// The durable deletion of this user's root signing state. Without the
+/// authority service there must be none left to delete.
 fn purge(env: &Env) -> Result<(), String> {
     if !relaunch_sys::fs::is_executable_file(&env.relaunchctl) {
+        let uid = relaunch_sys::current_uid().to_string();
+        if env
+            .state_root
+            .as_ref()
+            .is_some_and(|r| r.join(uid).exists())
+        {
+            return Err("uninstall: relaunchctl is missing, so your signing key cannot be removed; nothing was removed (reinstall the boot tools, then retry)".into());
+        }
         return Ok(());
     }
     let status = Command::new(&env.relaunchctl)
@@ -274,7 +282,7 @@ fn purge(env: &Env) -> Result<(), String> {
     if status.success() {
         Ok(())
     } else {
-        Err("uninstall: relaunchctl purge failed; nothing was removed (retry, or remove the system package first)".into())
+        Err("uninstall: relaunchctl purge failed; nothing was removed (retry; keep the boot tools installed until this succeeds)".into())
     }
 }
 
@@ -367,6 +375,21 @@ mod tests {
             "{:?}",
             String::from_utf8_lossy(original)
         );
+    }
+
+    #[test]
+    fn uninstall_does_not_leave_a_signing_key_it_cannot_purge() {
+        let root = std::env::temp_dir().join(format!("relaunch-purge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let uid = relaunch_sys::current_uid().to_string();
+        std::fs::create_dir_all(root.join("state").join(&uid)).unwrap();
+        let mut env = Env::from_vars(|_| None, &relaunch_sys::paths::base_dirs());
+        env.relaunchctl = root.join("absent");
+        env.state_root = Some(root.join("state"));
+        assert!(purge(&env).unwrap_err().contains("relaunchctl is missing"));
+        std::fs::remove_dir(root.join("state").join(&uid)).unwrap();
+        assert_eq!(purge(&env), Ok(()));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     #[test]

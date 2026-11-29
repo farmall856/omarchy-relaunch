@@ -324,6 +324,8 @@ pub fn state(env: &Env) -> Result<Value, String> {
         "startup": startup,
         "rows": rows,
         "boot": boot_state(&env.config_dir, &stored),
+        "outOfDate": crate::propose::read_base(&env.config_dir)
+            .is_ok_and(|b| crate::propose::out_of_date(env, &b)),
         "lastBoot": last_boot_state(&env.config_dir),
         "snippetPath": env.config_dir.join(RULES_FILE).to_string_lossy(),
         "configPath": env.config_dir.join(CONFIG_FILE).to_string_lossy(),

@@ -125,6 +125,10 @@ pub fn run(args: Vec<OsString>, env: &Env, io: &mut Io<'_>) -> i32 {
             emit(&mut ctx, result.map(|v| format!("{v}\n")))
         }
         "install-signed" => install_signed(&mut ctx, env),
+        "propose" if flags.contains(&"restore") => {
+            ctx.json = true;
+            emit(&mut ctx, crate::propose::restore(env).map(|v| format!("{v}\n")))
+        }
         "propose" => propose(&mut ctx, env, flags.contains(&"merge")),
         "list" => list(&mut ctx, env),
         "snapshot" => {
@@ -275,6 +279,7 @@ fn command_flag(cmd: &str, flag: &str) -> Option<&'static str> {
         ("last-session", "diff") => Some("diff"),
         ("ensure-hooks", "anchor") => Some("anchor"),
         ("propose", "merge") => Some("merge"),
+        ("propose", "restore") => Some("restore"),
         ("uninstall", "yes") => Some("yes"),
         ("set-exec", "exec-stdin") => Some("exec-stdin"),
         _ => None,
@@ -310,6 +315,15 @@ fn install_signed(ctx: &mut Ctx<'_, '_>, env: &Env) -> i32 {
     let Ok(doc) = parse_signed(&input) else {
         return ctx.fail(REFUSED);
     };
+    // Held to the end: one install at a time, so none collects the launchers
+    // another has just written, and the generation checked is still current.
+    let _lock = match lock_config_dir(&env.config_dir) {
+        Ok(f) => f,
+        Err(e) => return ctx.fail(&format!("install-signed: lock: {e}")),
+    };
+    if let Err(e) = crate::propose::require_committed(env, doc.signed.gen) {
+        return ctx.fail(&format!("install-signed: {e}"));
+    }
     if let Err(e) = crate::launcher::install(&env.config_dir, &doc.signed) {
         return ctx.fail(&format!("install-signed: {e}"));
     }
@@ -326,6 +340,19 @@ fn install_signed(ctx: &mut Ctx<'_, '_>, env: &Env) -> i32 {
         ctx.out(&format!("Installed signed config: {}\n", path.display()));
     }
     0
+}
+
+/// An exclusive lock on the config directory itself (created private if
+/// missing), released when the returned handle is dropped.
+fn lock_config_dir(dir: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    let f = std::fs::File::open(dir)?;
+    f.lock()?;
+    Ok(f)
 }
 
 /// Capture the running windows into a proposal for the panel to relay. JSON
@@ -576,5 +603,73 @@ mod probes {
 
     pub(super) fn run(ctx: &mut Ctx<'_, '_>, _env: &Env, probe: &str, _args: &[String]) -> i32 {
         ctx.not_ported(probe)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sandbox(tag: &str, committed: u64) -> (Env, std::path::PathBuf) {
+        let root = std::env::temp_dir().join(format!("relaunch-cli-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let uid = relaunch_sys::current_uid();
+        let state = root.join("state").join(uid.to_string());
+        std::fs::create_dir_all(&state).unwrap();
+        std::fs::write(
+            state.join("public.json"),
+            format!(r#"{{"uid":{uid},"gen":{committed}}}"#),
+        )
+        .unwrap();
+        let mut env = Env::from_vars(|_| None, &relaunch_sys::paths::base_dirs());
+        env.config_dir = root.join("config");
+        env.config_dir_named = true;
+        env.state_root = Some(root.join("state"));
+        (env, root)
+    }
+
+    fn install(env: &Env, gen: u64) -> i32 {
+        let doc = format!(
+            r#"{{"v":{},"signed":{{"v":{},"uid":1000,"user":"u","gen":{gen},"preLaunchMs":0,"postLaunchMs":500,"entries":[]}},"signature":"{}"}}"#,
+            relaunch_core::FILE_FORMAT_VERSION,
+            relaunch_core::SIGNED_SCHEMA_VERSION,
+            "0".repeat(128)
+        );
+        let (mut stdin, mut out, mut err) = (doc.as_bytes(), Vec::new(), Vec::new());
+        let mut io = Io {
+            stdin: &mut stdin,
+            stdout: &mut out,
+            stderr: &mut err,
+        };
+        run(vec!["install-signed".into(), "--json".into()], env, &mut io)
+    }
+
+    #[test]
+    fn install_signed_refuses_a_superseded_list() {
+        let (env, root) = sandbox("superseded", 3);
+        let config = env.config_dir.join(paths::CONFIG_FILE);
+        assert_ne!(install(&env, 2), 0);
+        assert!(!config.exists());
+        assert_eq!(install(&env, 3), 0);
+        let installed = std::fs::read(&config).unwrap();
+        assert_ne!(install(&env, 2), 0);
+        assert_eq!(std::fs::read(&config).unwrap(), installed);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn install_signed_waits_for_the_one_before_it() {
+        let (env, root) = sandbox("lock", 3);
+        let config = env.config_dir.join(paths::CONFIG_FILE);
+        let held = lock_config_dir(&env.config_dir).unwrap();
+        std::thread::scope(|s| {
+            let second = s.spawn(|| install(&env, 3));
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            assert!(!config.exists(), "it wrote while the lock was held");
+            drop(held);
+            assert_eq!(second.join().unwrap(), 0);
+        });
+        assert!(config.exists());
+        let _ = std::fs::remove_dir_all(root);
     }
 }

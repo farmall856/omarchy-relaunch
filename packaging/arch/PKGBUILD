@@ -50,8 +50,8 @@ package() {
   cd "$srcdir/$pkgname"
   local rel="core/target/release"
 
-  # Root-owned core binaries (relaunchd + anchor run as root; the engine and
-  # client are run by the user but live here, root-owned, so the trust chain the
+  # Root-owned core binaries (only relaunchd runs as root; the anchor, engine
+  # and client are run by the user but live here, root-owned, so the trust chain the
   # anchor checks holds).
   install -Dm0755 "$rel/relaunchd"       "$pkgdir/usr/lib/omarchy-relaunch/relaunchd"
   install -Dm0755 "$rel/relaunch-anchor" "$pkgdir/usr/lib/omarchy-relaunch/relaunch-anchor"

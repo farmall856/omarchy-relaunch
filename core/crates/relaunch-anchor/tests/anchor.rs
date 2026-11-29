@@ -456,14 +456,15 @@ fn only_a_wrapper_that_cannot_start_runs_the_argv_directly() {
     assert!(!tmp.0.join("uwsm-app.ran").exists());
     std::fs::remove_file(tmp.0.join("app.ran")).unwrap();
 
-    // A signed directory that is gone fails the launch either way.
+    // A signed directory that is gone is left out; the app still starts.
     let gone = Spawn {
         cwd: Some(tmp.0.join("gone").to_string_lossy().into_owned()),
         ..spawn
     };
     let wrapper = recorder(&tmp.0, "uwsm-app", 0);
-    assert!(relaunch_anchor::launch::spawn(&gone, &wrapper).is_err());
-    assert!(!tmp.0.join("uwsm-app.ran").exists());
+    let child = relaunch_anchor::launch::spawn(&gone, &wrapper).unwrap();
+    let (cwd, _) = ran(&tmp.0, "uwsm-app", child).unwrap();
+    assert_eq!(Path::new(&cwd), std::env::current_dir().unwrap());
     assert!(!tmp.0.join("app.ran").exists());
 }
 

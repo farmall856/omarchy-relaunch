@@ -160,9 +160,15 @@ cat >"$PROPC" <<'EOF'
   {"address":"0xbb","pid":400,"initialClass":"Sandboxed.App","workspace":{"id":3},"xwayland":false}
 ]
 EOF
+# propose only reads: a launcher no pin names (an install in progress) stays.
+if ! $ENGINE_IS_BASH; then
+  STRAY="$WORKDIR/propose-empty/launchers/relauncher-0123456789abcdef.desktop"
+  mkdir -p "${STRAY%/*}"; : >"$STRAY"
+fi
 PROPOUT="$(FAKE_CLIENTS="$PROPC" RELAUNCH_CONFIG_DIR="$WORKDIR/propose-empty" \
   RELAUNCH_ANCHOR_BIN="$STUB_ANCHOR" RELAUNCH_CMDLINE_DIR="$CAPNS" RELAUNCH_DATA_DIRS="$WORKDIR/capdata" \
   "$RELAUNCH" propose --json)"
+$ENGINE_IS_BASH || [[ -e "$STRAY" ]] || fail "propose removed a launcher"
 [[ "$(jq -r '.candidates|length' <<<"$PROPOUT")" == 2 ]] || fail "propose must emit one candidate per window: $PROPOUT"
 [[ "$(jq -r '.base' <<<"$PROPOUT")" == "" ]] || fail "propose base must be empty with no signed config: $PROPOUT"
 # MyApp (pid 301 host, .desktop present). bash prefers the launcher; the Rust

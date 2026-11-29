@@ -13,8 +13,14 @@
 //   cancel). Only it clears the review, and it terminates the attempt's child.
 //   Clicking Authorize does NOT clear the review: it stays up while the system
 //   dialog asks for the credential AFTER the click (INV-10).
-// - Ownership (`committing`) is released only once the attempt is resolved AND
-//   its child has ended, so a new attempt never overlaps a draining one.
+// - Ownership (`committing`) is released only once the attempt is resolved,
+//   its child has ended AND a committed list has been installed, so a new
+//   attempt never overlaps a draining one or builds on the previous config.json.
+// - Once Authorize is sent, relaunchd may sign the moment polkit answers, so a
+//   cancel no longer ends the attempt: it waits for the outcome, installs a
+//   committed list, and says the cancel came too late. The system dialog's own
+//   Cancel is what stops the change. A reduce has no prompt: once its request
+//   is sent, nothing stops it, and its result is always handled.
 // - The proposal arrives from the engine as JSON text and is forwarded as-is;
 //   the panel never parses or rebuilds it. The engine's `kind` alone decides
 //   which relaunchctl mode runs; a reply without one is refused.
@@ -25,6 +31,13 @@ function create(fx) {
     resolved: true,
     committing: false,
     authorizing: false,
+    // The user asked to cancel after Authorize was sent: the outcome decides.
+    cancelAsked: false,
+    // This attempt's reduce request was sent: relaunchd may already have
+    // signed it.
+    reduceSent: false,
+    // install-signed of this attempt's committed list has not finished yet.
+    installing: false,
     review: null, // { summary, diff } from Prepare until the attempt resolves
     // [{ label, workspace }]: pins a proposal would remove, held for the
     // user's answer before anything is sent (null when there is no question).
@@ -79,10 +92,13 @@ function create(fx) {
     if (s.child && s.child.running) fx.terminate(s.child.attempt, s.child.kind)
     // With no helper left to drain (an attempt waiting on the user's answer),
     // ownership is released here: nothing else will.
-    else {
-      s.committing = false
-      s.child = null
-    }
+    else release()
+  }
+
+  function release() {
+    if (!s.resolved || s.installing || (s.child && s.child.running)) return
+    s.committing = false
+    s.child = null
   }
 
   function spawn(kind, args, stdinText) {
@@ -93,10 +109,7 @@ function create(fx) {
 
   function childEnded(attempt, kind) {
     if (s.child && s.child.attempt === attempt && s.child.kind === kind) s.child.running = false
-    if (attempt === s.attempt && s.resolved && !(s.child && s.child.running)) {
-      s.committing = false
-      s.child = null
-    }
+    if (attempt === s.attempt) release()
   }
 
   // An engine reply is usable only if the engine exited 0 AND said ok:true
@@ -163,6 +176,9 @@ function create(fx) {
       s.resolved = false
       s.committing = true
       s.authorizing = false
+      s.cancelAsked = false
+      s.reduceSent = false
+      s.installing = false
       s.review = null
       s.mode = ""
       s.okText = okText || "Saved and authorized."
@@ -210,6 +226,19 @@ function create(fx) {
         "Approve only if you just clicked Add open windows.", {
           what: "Add open windows",
           nothingText: "nothing to add. Every open window is already in the boot list."
+        })
+    },
+
+    // An out-of-date list (a signed change never installed here): sign the
+    // list on disk forward again. relaunchd cannot verify a base older than
+    // its head, so the review shows every app as added.
+    startRestore: function () {
+      return this.start(["propose", "--restore", "--json"], "", "Reading your last saved list…",
+        "Restored your last saved list.",
+        "Approve only if you just clicked Restore last saved list. Every app shows as added: " +
+          "this saves your last saved list again, unchanged.", {
+          what: "Restore last saved list",
+          nothingText: "nothing to restore. The boot list is up to date."
         })
     },
 
@@ -262,6 +291,7 @@ function create(fx) {
         return
       }
       // stdin stays open after this: the decision travels the same pipe.
+      if (s.mode === "reduce") s.reduceSent = true
       fx.writeCommit(attempt, s.frame + "\n")
     },
 
@@ -278,10 +308,33 @@ function create(fx) {
         s.statusIsError = false
       } else if (ev.event === "committed") {
         var config = String(ev.config || "")
-        resolve(s.okText, false)
-        if (config !== "") fx.install(config, s.okText, s.mode)
+        var late = s.cancelAsked
+        resolve(late ? "Saved. Your cancel came after you authorized." : s.okText, false)
+        if (late) {
+          s.notice = (s.what ? s.what + ": " : "") + "saved. Your cancel came after you authorized, so the change was already made."
+          s.noticeIsError = false
+        }
+        if (config !== "") {
+          s.installing = true
+          fx.install(config, s.okText, s.mode, function (ok, error) {
+            if (attempt !== s.attempt) return
+            s.installing = false
+            if (!ok) {
+              s.outcome = "error"
+              s.status = "The change was signed but could not be saved here: " + error
+              s.statusIsError = true
+              s.notice = (s.what ? s.what + ": " : "") + s.status
+              s.noticeIsError = true
+            }
+            release()
+            render()
+          })
+        }
       } else if (ev.event === "nothing") {
         resolve("Nothing to authorize — the list already matches.", false, "nothing")
+      } else if (ev.event === "error" && s.cancelAsked) {
+        // Nothing was signed: the cancel the user asked for is what happened.
+        resolve("Cancelled.", false, "cancelled")
       } else if (ev.event === "error") {
         resolve(String(ev.message || "Authorization failed."), true)
       } else {
@@ -312,9 +365,24 @@ function create(fx) {
       render()
     },
 
-    // The one cancel: Cancel button, Escape, or the panel closing.
+    // The one cancel: Cancel button, Escape, or the panel closing. After
+    // Authorize was sent it only asks: the outcome is relaunchd's.
     cancel: function () {
       if (!s.committing) return
+      if (s.reduceSent && !s.resolved) {
+        s.status = "This change was already sent. Waiting for its result…"
+        s.statusIsError = false
+        render()
+        return
+      }
+      if (s.authorizing && !s.resolved) {
+        if (s.cancelAsked) return
+        s.cancelAsked = true
+        s.status = "Your approval was already sent. Cancel in the system dialog to stop this change."
+        s.statusIsError = false
+        render()
+        return
+      }
       resolve("Cancelled.", false, "cancelled")
       render()
     }

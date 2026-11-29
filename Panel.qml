@@ -46,6 +46,11 @@ Panel {
   // One Process serves every action, so requests that arrive while it is
   // running have to wait their turn rather than vanish. See run().
   property var requestQueue: []
+  // run()'s completion for the request now running (fx.install's).
+  property var pendingDone: null
+  // config.json is not the list relaunchd last signed (`list`'s outOfDate):
+  // it will not verify at login until the user captures again.
+  property bool outOfDate: false
   // Set when applyResult parsed a real error out of the engine's JSON, so the
   // fallback knows there is already a better message than "Command failed".
   property bool engineReportedError: false
@@ -113,6 +118,7 @@ Panel {
   // and relaunchd's stamp (inode and change time, new on every reinstall). The
   // paths arrive as arguments, never in the script.
   readonly property string coreProbeScript: 'if test -x "$1" && test -x "$2" && test -x "$3"; then echo core; fi; '
+    + 'if grep -qxF "$5" "$HOME/.config/hypr/hyprland.lua" 2>/dev/null; then echo wired; fi; '
     + 'if command -v pacman >/dev/null && command -v xdg-terminal-exec >/dev/null && test -f "$4"; then echo tools; fi; '
     + 'if v=$(pacman -Q omarchy-relaunch 2>/dev/null); then echo "version ${v#* }"; fi; '
     + 'if t=$(stat -c %i.%Z "$1" 2>/dev/null); then echo "stamp $t"; fi'
@@ -127,9 +133,16 @@ Panel {
   readonly property var coreUpdateCheckCommand: ["bash", root.bootToolsPath, "check"]
   readonly property var coreManageCommands: ({
     update: root.coreTerminal("Relaunch: update boot tools", 'bash "$1" update', [root.bootToolsPath]),
-    reinstall: root.coreTerminal("Relaunch: reinstall boot tools", 'bash "$1" reinstall', [root.bootToolsPath]),
-    uninstall: root.coreTerminal("Relaunch: remove boot tools", 'sudo pacman -Rns omarchy-relaunch', [])
+    reinstall: root.coreTerminal("Relaunch: reinstall boot tools", 'bash "$1" reinstall', [root.bootToolsPath])
   })
+  // Offered once this user's part is removed, in a terminal of its own: the
+  // panel is about to go.
+  readonly property var corePackageRemoveCommand: root.coreTerminal("Relaunch: remove boot tools",
+    'echo "Relaunch is removed for your account."; echo; '
+    + 'echo "Its boot tools package is still installed. Removing it also deletes the"; '
+    + 'echo "Relaunch signing keys of every user of this computer."; '
+    + 'read -r -p "Remove the package too? [y/N] " a; '
+    + 'case "$a" in [yY]*) sudo pacman -Rns omarchy-relaunch ;; *) echo "Kept." ;; esac', [])
   // A visible terminal running `script` (a constant above) with `args` as its
   // positional parameters, then its result and a pause so the output can be
   // read.
@@ -171,6 +184,9 @@ Panel {
   property var confirmDrop: []
   property int lastResolvedAttempt: 0
   property string reviewSummary: ""
+  // The status while Authorize is out: shown in the review, which covers the
+  // status line.
+  property string authorizingText: ""
   property string reviewDiff: ""
   property string reviewHint: ""
   // Open windows the capture left out as identical duplicates (TxnLifecycle).
@@ -258,16 +274,17 @@ Panel {
   // stdinText, when given, goes to the engine on stdin, never argv: another
   // local user can read any process's argv in /proc/<pid>/cmdline.
   // toast, when given, is flashed once the request succeeds.
-  function run(args, okText, stdinText, toast) {
+  // `done`, when given, runs once this request has settled, however it ended.
+  function run(args, okText, stdinText, toast, done) {
     root.confirmRemove = false
     // Not `busy`: refresh() sets that BEFORE calling run(), so testing it
     // would queue the ordinary idle open path behind nothing.
     if (actionProc.running || root.startingNext) {
-      root.requestQueue = root.requestQueue.concat([{ args: args, okText: okText || "", stdinText: stdinText || "", toast: toast || "" }])
+      root.requestQueue = root.requestQueue.concat([{ args: args, okText: okText || "", stdinText: stdinText || "", toast: toast || "", done: done || null }])
       root.busy = true
       return
     }
-    root.startRequest(args, okText || "", false, stdinText || "", toast || "")
+    root.startRequest(args, okText || "", false, stdinText || "", toast || "", done || null)
   }
 
   function showToast(text) {
@@ -275,7 +292,8 @@ Panel {
     toastTimer.restart()
   }
 
-  function startRequest(args, okText, keepStatus, stdinText, toast) {
+  function startRequest(args, okText, keepStatus, stdinText, toast, done) {
+    root.pendingDone = done || null
     root.pendingStatus = okText
     root.pendingToast = toast || ""
     if (!keepStatus) root.statusText = ""
@@ -306,8 +324,15 @@ Panel {
     root.decideStatus()
     if (root.settled) return
     root.settled = true
+    // This run's own result: statusIsError can be an earlier run's, kept on
+    // screen through a queued one.
+    var ok = !root.engineReportedError && !root.startFailed && root.lastExitCode === 0 &&
+      !root.outputUnparseable
+    var done = root.pendingDone
+    root.pendingDone = null
+    if (done) done(ok, ok ? "" : root.statusText)
     root.pendingStatus = ""
-    if (root.pendingToast !== "" && !root.statusIsError) root.showToast(root.pendingToast)
+    if (root.pendingToast !== "" && ok) root.showToast(root.pendingToast)
     root.pendingToast = ""
     if (root.requestQueue.length > 0) {
       var next = root.requestQueue[0]
@@ -319,7 +344,7 @@ Panel {
       root.startingNext = true
       Qt.callLater(function() {
         root.startingNext = false
-        root.startRequest(next.args, next.okText, true, next.stdinText, next.toast)
+        root.startRequest(next.args, next.okText, true, next.stdinText, next.toast, next.done)
       })
       return
     }
@@ -374,6 +399,7 @@ Panel {
       render: function(st) {
         root.committing = st.committing
         root.authorizing = st.authorizing
+        root.authorizingText = st.status
         if (!root.reviewVisible && st.review !== null) root.reviewDetailsOpen = false
         root.reviewVisible = st.review !== null
         root.reviewSummary = st.review ? st.review.summary : ""
@@ -414,8 +440,8 @@ Panel {
       },
       // Persist the signed list, then re-read it so the rows show what was
       // just authorized. A promptless reduce also gets a brief acknowledgement.
-      install: function(config, okText, mode) {
-        root.run(["install-signed", "--json"], okText, config, mode === "reduce" ? okText : "")
+      install: function(config, okText, mode, done) {
+        root.run(["install-signed", "--json"], okText, config, mode === "reduce" ? okText : "", done)
         root.run(["list", "--json"])
       }
     })
@@ -424,7 +450,7 @@ Panel {
         root.corePhase = st.phase
         root.coreMessage = st.message
         root.coreMessageIsError = st.isError
-        root.coreBusy = st.probing || ["installing", "updating", "reinstalling", "uninstalling",
+        root.coreBusy = st.probing || ["installing", "updating", "reinstalling",
           "wiring", "checking-updates"].indexOf(st.phase) >= 0
         root.coreChecking = st.probing
         root.coreVersion = st.version || ""
@@ -492,7 +518,7 @@ Panel {
       return null
     }
     if (proc === coreProbeProc) {
-      root.core.probeEnded(proc.op, { core: lines.indexOf("core") >= 0, canInstall: lines.indexOf("tools") >= 0,
+      root.core.probeEnded(proc.op, { core: lines.indexOf("core") >= 0, wired: lines.indexOf("wired") >= 0, canInstall: lines.indexOf("tools") >= 0,
         version: field("version"), stamp: field("stamp") })
     } else if (proc === coreUpdatesProc) {
       var verdicts = ["newer", "current", "notpkg", "badpin"]
@@ -548,7 +574,8 @@ Panel {
 
   CoreProc {
     id: coreProbeProc
-    command: ["sh", "-c", root.coreProbeScript, "sh", root.relaunchdPath, root.relaunchctlPath, root.coreEnginePath, root.bootToolsPath]
+    command: ["sh", "-c", root.coreProbeScript, "sh", root.relaunchdPath, root.relaunchctlPath, root.coreEnginePath, root.bootToolsPath,
+      'pcall(dofile, "/usr/share/omarchy-relaunch/anchor.lua")']
   }
   CoreProc {
     id: coreInstallProc
@@ -574,7 +601,7 @@ Panel {
   Timer {
     interval: 3000
     repeat: true
-    running: ["installing", "updating", "reinstalling", "uninstalling"].indexOf(root.corePhase) >= 0
+    running: ["installing", "updating", "reinstalling"].indexOf(root.corePhase) >= 0
     onTriggered: root.core.poll()
   }
 
@@ -604,12 +631,15 @@ Panel {
         root.rows = []
         root.entries = []
         root.close()
-        Quickshell.execDetached(["omarchy-notification-send", "Relaunch", "Removed from this system."])
+        Quickshell.execDetached(["omarchy-notification-send", "Relaunch", "Removed for your account."])
+        // Only a package pacman installed can be removed this way.
+        if (root.coreVersion !== "") Quickshell.execDetached(root.corePackageRemoveCommand)
         return
       }
       if (r.entries !== undefined) root.entries = r.entries
       if (r.rows !== undefined) root.rows = r.rows
       if (r.boot !== undefined) root.boot = r.boot
+      if (r.outOfDate !== undefined) root.outOfDate = r.outOfDate === true
       if (r.lastBoot !== undefined) root.lastBoot = r.lastBoot
       if (r.preLaunchMs !== undefined) root.preLaunchMs = root.draftPreMs = r.preLaunchMs
       if (r.postLaunchMs !== undefined) root.postLaunchMs = root.draftPostMs = r.postLaunchMs
@@ -636,6 +666,7 @@ Panel {
   }
 
   function bootLabel() {
+    if (root.outOfDate) return "Your last change did not finish saving and was lost, so nothing will launch at login. Restore your last saved list to fix it: the review will show every app as added, because the list is saved again as it was."
     if (root.boot.disabled) return "Disabled until you re-enable it."
     if (root.boot.skipOnce) return "Will skip the next boot only."
     return "Runs on boot."
@@ -1674,8 +1705,8 @@ Panel {
                   textFormat: Text.PlainText
                   width: parent.width
                   text: root.bootLabel()
-                  color: root.ink
-                  opacity: 0.75
+                  color: root.outOfDate ? Commons.Color.urgent : root.ink
+                  opacity: root.outOfDate ? 1 : 0.75
                   font.family: root.bar ? root.bar.fontFamily : Style.font.family
                   font.pixelSize: Style.font.bodySmall
                   wrapMode: Text.WordWrap
@@ -1684,6 +1715,11 @@ Panel {
                 Flow {
                   width: parent.width
                   spacing: Style.space(6)
+                  Chip {
+                    visible: root.outOfDate
+                    label: "Restore last saved list"
+                    onClicked: root.txn.startRestore()
+                  }
                   Chip {
                     visible: !root.boot.disabled && !root.boot.skipOnce
                     label: "Skip next boot"
@@ -1815,28 +1851,22 @@ Panel {
                   inactive: root.coreBusy
                   onClicked: if (!root.coreBusy) root.core.requestReinstall()
                 }
-                Chip {
-                  label: root.corePhase === "uninstalling" ? "Removing…" : "Uninstall"
-                  danger: true
-                  inactive: root.coreBusy
-                  onClicked: if (!root.coreBusy) root.core.requestUninstall()
-                }
                 // Out of a package change whose terminal outlived its process.
                 Chip {
-                  visible: root.corePhase === "updating" || root.corePhase === "reinstalling" || root.corePhase === "uninstalling"
+                  visible: root.corePhase === "updating" || root.corePhase === "reinstalling"
                   label: "I'm done"
                   inactive: root.coreChecking
                   onClicked: if (!root.coreChecking) root.core.check()
                 }
               }
-              // Asked before a reinstall or a removal; nothing runs until answered.
+              // Asked before a reinstall; nothing runs until answered.
               Rectangle {
                 visible: root.coreConfirm !== ""
                 width: parent.width
                 height: visible ? coreConfirmBody.implicitHeight + Style.space(20) : 0
                 radius: Style.space(6)
                 color: "transparent"
-                border.color: root.coreConfirm === "uninstall" ? Commons.Color.urgent : root.ink
+                border.color: root.ink
                 border.width: 1
                 Column {
                   id: coreConfirmBody
@@ -1847,9 +1877,7 @@ Panel {
                   Text {
                     textFormat: Text.PlainText
                     width: parent.width
-                    text: root.coreConfirm === "uninstall"
-                      ? "Remove the boot tools? Your apps will no longer restore at login. Your saved layout and signing key are kept, so reinstalling brings them back. This does not remove the Relaunch widget."
-                      : "Rebuild and reinstall the boot tools? This runs in a terminal window and asks for your password."
+                    text: "Rebuild and reinstall the boot tools? This runs in a terminal window and asks for your password."
                     color: root.ink
                     wrapMode: Text.Wrap
                     font.family: root.bar ? root.bar.fontFamily : Style.font.family
@@ -1858,8 +1886,7 @@ Panel {
                   Row {
                     spacing: Style.space(10)
                     Chip {
-                      label: root.coreConfirm === "uninstall" ? "Remove boot tools" : "Reinstall"
-                      danger: root.coreConfirm === "uninstall"
+                      label: "Reinstall"
                       onClicked: root.core.confirm()
                     }
                     Chip {
@@ -1918,8 +1945,8 @@ Panel {
     // Shown while a commit is prepared: the service's plain-language summary
     // (which apps will open at login), and under a collapsed Details the
     // service's escaped diff, both verbatim PlainText. The binding to this
-    // panel's session is the service's (the txid on relaunchctl's connection);
-    // nothing here asks the user to compare codes.
+    // panel's session is the service's (the txid on relaunchctl's connection).
+    // The summary opens with the check code the system dialog also shows.
     // It owns the keyboard while shown: the command editor loses focus, and
     // Escape is the review's Cancel; no other key reaches anything behind it.
     Item {
@@ -2059,7 +2086,7 @@ Panel {
             id: reviewHintText
             textFormat: Text.PlainText
             width: parent.width
-            text: root.authorizing ? "Confirm in the system dialog to finish." : root.reviewHint
+            text: root.authorizing ? root.authorizingText : root.reviewHint
             color: root.ink
             opacity: 0.8
             wrapMode: Text.WordWrap

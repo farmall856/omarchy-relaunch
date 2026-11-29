@@ -14,11 +14,14 @@ function harness() {
     spawnCommit: (a, mode) => log.push(["spawnCommit", a, mode]),
     writeCommit: (a, text) => log.push(["write", a, text]),
     terminate: (a, kind) => log.push(["terminate", a, kind]),
-    install: (config, okText, mode) => log.push(["install", config, okText, mode])
+    install: (config, okText, mode, done) => { log.push(["install", config, okText, mode]); pending.push(done) }
   }
+  const pending = []
   const t = create(fx)
   const count = (op) => log.filter((e) => e[0] === op).length
-  return { t, s: t.state, log, count }
+  // install-signed settles (Panel.run's completion).
+  const installDone = (ok = true, error = "") => pending.shift()(ok, error)
+  return { t, s: t.state, log, count, installDone }
 }
 
 const PROPOSAL = '{"staggerSeconds":0,"entries":[{"class":"__proto__","exec":"a\\\\b"}]}'
@@ -52,6 +55,8 @@ test("happy path: frame forwards base + proposal bytes, commit installs once", (
   assert.equal(h.s.resolved, true)
   assert.equal(h.s.review, null)
   h.t.commitEnded(a, { started: true, stderr: "" })
+  assert.equal(h.s.committing, true, "held until install-signed has written the list")
+  h.installDone()
   assert.equal(h.s.committing, false)
 })
 
@@ -79,14 +84,28 @@ test("Authorize before Prepare does nothing", () => {
   assert.equal(h.count("write"), 0)
 })
 
-test("Sol #4: cancel during authorization terminates the helper; a late committed installs nothing", () => {
+test("a cancel after Authorize waits: a committed list is installed and the user told the cancel came late", () => {
   const h = harness()
   const a = toReview(h)
   h.t.authorize()
   h.t.cancel()
-  assert.deepEqual(h.log.filter((e) => e[0] === "terminate"), [["terminate", a, "commit"]])
+  assert.equal(h.count("terminate"), 0, "the helper is left to report what relaunchd did")
+  assert.equal(h.s.resolved, false)
+  assert.match(h.s.status, /system dialog/)
   h.t.commitLine(a, line({ event: "committed", config: "SIGNED" }))
+  assert.equal(h.count("install"), 1)
+  assert.equal(h.s.outcome, "committed")
+  assert.match(h.s.notice, /cancel came after you authorized/)
+})
+
+test("a cancel after Authorize that relaunchd did not sign ends as cancelled", () => {
+  const h = harness()
+  const a = toReview(h)
+  h.t.authorize()
+  h.t.cancel()
+  h.t.commitLine(a, line({ event: "error", message: "authorize failed: AuthDenied" }))
   assert.equal(h.count("install"), 0)
+  assert.equal(h.s.outcome, "cancelled")
   assert.equal(h.s.status, "Cancelled.")
 })
 
@@ -345,6 +364,7 @@ test("a commit or a cancel leaves no notice, and a new action clears the last", 
   h.t.authorize()
   h.t.commitLine(a, line({ event: "committed", config: "SIGNED" }))
   h.t.commitEnded(a, { started: true, stderr: "" })
+  h.installDone()
   assert.equal(h.s.outcome, "committed")
   assert.equal(h.s.notice, "")
   ;({ a } = edit(h, "Apply the launch delays"))
@@ -745,26 +765,20 @@ test("a reinstall whose files did not change did not happen", () => {
   assert.match(h.s.message, /reinstall did not finish/)
 })
 
-test("uninstall asks first, drops the package, and the core gone returns the install card", () => {
-  const h = readyAt("1.0.7-1", "11.100")
-  h.c.requestUninstall()
-  assert.equal(h.s.confirm, "uninstall")
-  h.c.confirm()
-  assert.equal(h.s.phase, "uninstalling")
-  assert.deepEqual(h.log.filter((e) => e[0] === "manage").map((e) => e[2]), ["uninstall"])
-  terminalDone(h, ABSENT)
-  assert.equal(h.s.phase, "missing")
-  assert.equal(h.s.isError, false)
-  assert.match(h.s.message, /signing key are kept/)
-  assert.equal(h.count("wire"), 0, "nothing is wired after a removal")
-})
-
-test("an uninstall that did not happen stays ready and says so", () => {
-  const h = readyAt("1.0.7-1", "11.100")
-  h.c.requestUninstall(); h.c.confirm()
-  terminalDone(h, PKG("1.0.7-1", "11.100"))
+test("a core whose login line is missing asks to finish setup, and edits nothing unasked", () => {
+  const h = coreHarness()
+  h.c.check(); h.c.probeEnded(h.lastOp("probe"), { ...HERE, wired: false })
+  assert.equal(h.s.phase, "unwired")
+  assert.equal(h.count("wire"), 0)
+  assert.match(h.s.message, /finish setup/)
+  h.c.install()
+  h.c.wireEnded(h.lastOp("wire"), { started: true, exitCode: 0, stderr: "" })
   assert.equal(h.s.phase, "ready")
-  assert.match(h.s.message, /still installed/)
+  // The line goes while the panel is ready, then is put back by hand.
+  h.c.check(); h.c.probeEnded(h.lastOp("probe"), { ...HERE, wired: false })
+  assert.equal(h.s.phase, "unwired")
+  h.c.check(); h.c.probeEnded(h.lastOp("probe"), { ...HERE, wired: true })
+  assert.equal(h.s.phase, "ready")
 })
 
 test("a development install (not pacman's) is never updated, reinstalled or removed", () => {
@@ -773,7 +787,6 @@ test("a development install (not pacman's) is never updated, reinstalled or remo
   assert.equal(h.s.phase, "ready")
   assert.equal(h.c.checkUpdates(), false)
   assert.equal(h.c.requestReinstall(), false)
-  assert.equal(h.c.requestUninstall(), false)
   assert.equal(h.c.confirm(), false)
   assert.equal(h.count("manage") + h.count("updates"), 0)
   assert.match(h.s.message, /development install/)
@@ -781,7 +794,7 @@ test("a development install (not pacman's) is never updated, reinstalled or remo
 
 test("the lifecycle is inert while any op is in flight", () => {
   const h = readyAt("1.0.7-1", "11.100")
-  h.c.requestUninstall(); h.c.confirm()
+  h.c.requestReinstall(); h.c.confirm()
   assert.equal(h.c.checkUpdates(), false)
   assert.equal(h.c.requestReinstall(), false)
   assert.equal(h.c.update(), false)
@@ -789,7 +802,7 @@ test("the lifecycle is inert while any op is in flight", () => {
   assert.equal(h.count("manage"), 1)
   const h2 = readyAt("1.0.7-1", "11.100")
   h2.c.checkUpdates()
-  assert.equal(h2.c.requestUninstall(), false, "not while the update check runs")
+  assert.equal(h2.c.requestReinstall(), false, "not while the update check runs")
   assert.equal(h2.c.check(), false)
 })
 
@@ -804,11 +817,11 @@ test("stale replies are ignored: an old check, an old terminal", () => {
   const upd = h.lastOp("manage")
   h.c.installEnded(upd, { started: true })
   h.c.probeEnded(upd, PKG("1.0.7-1", "11.100"))
-  h.c.requestUninstall(); h.c.confirm()
+  h.c.requestReinstall(); h.c.confirm()
   const probes = h.count("probe")
   h.c.installEnded(upd, { started: true })
   assert.equal(h.count("probe"), probes, "the update's terminal closing late decides nothing")
-  assert.equal(h.s.phase, "uninstalling")
+  assert.equal(h.s.phase, "reinstalling")
 })
 
 test("a poll notices the update before the terminal closes", () => {

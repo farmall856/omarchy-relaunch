@@ -49,6 +49,8 @@ pub struct Base {
     pub post_launch_ms: u32,
     /// The base's entries.
     pub entries: Vec<Entry>,
+    /// The signed document's generation; `None` without a current signed one.
+    pub gen: Option<u64>,
 }
 
 impl Default for Base {
@@ -58,6 +60,7 @@ impl Default for Base {
             pre_launch_ms: DEFAULT_PRE_LAUNCH_MS,
             post_launch_ms: DEFAULT_POST_LAUNCH_MS,
             entries: Vec::new(),
+            gen: None,
         }
     }
 }
@@ -83,10 +86,70 @@ pub fn read_base(config_dir: &Path) -> Result<Base, String> {
             text: String::from_utf8(bytes).map_err(|_| "config.json is not UTF-8".to_string())?,
             pre_launch_ms: cfg.signed.pre_launch_ms,
             post_launch_ms: cfg.signed.post_launch_ms,
+            gen: Some(cfg.signed.gen),
             entries: cfg.signed.entries,
         }),
         Kind::Legacy | Kind::Superseded(_) => Ok(Base::default()),
         Kind::Invalid(e) => Err(format!("config.json is not a valid signed document: {e}")),
+    }
+}
+
+/// Why an edit is refused while `config.json` is behind relaunchd.
+pub const OUT_OF_DATE: &str = "Your last change did not finish saving and was lost, so your boot list will not launch at login. Restore your last saved list first.";
+
+/// The generation relaunchd last committed for this user, from its
+/// world-readable `public.json`. `None` without a store to read (a sandboxed
+/// config dir, a test, no boot tools) or when nothing was ever signed.
+#[must_use]
+pub fn committed_gen(env: &Env) -> Option<u64> {
+    let uid = relaunch_sys::current_uid();
+    let path = env
+        .state_root
+        .as_ref()?
+        .join(uid.to_string())
+        .join("public.json");
+    let bytes = relaunch_sys::fs::read_regular_capped(&path, 4096).ok()?;
+    let v: Value = serde_json::from_slice(&bytes).ok()?;
+    (v.get("uid")?.as_u64()? == u64::from(uid))
+        .then(|| v.get("gen")?.as_u64())
+        .flatten()
+        .filter(|&g| g > 0)
+}
+
+/// Whether `config.json` is not the list relaunchd last signed: a change was
+/// committed and never installed here. An edit built on it would sign the
+/// older list and silently undo that change.
+#[must_use]
+pub fn out_of_date(env: &Env, base: &Base) -> bool {
+    committed_gen(env).is_some_and(|c| base.gen != Some(c))
+}
+
+/// Refuse an edit built on a base that is out of date.
+///
+/// # Errors
+///
+/// [`OUT_OF_DATE`] when it is.
+pub fn require_current(env: &Env, base: &Base) -> Result<(), String> {
+    if out_of_date(env, base) {
+        return Err(OUT_OF_DATE.into());
+    }
+    Ok(())
+}
+
+/// Refuse to install a signed document that is not the one relaunchd last
+/// committed: a late reply would put an older list, which the anchor rejects,
+/// over the current one. Compared with relaunchd, not with `config.json`:
+/// generations start again after a purge.
+///
+/// # Errors
+///
+/// A message when relaunchd's committed generation is known and differs.
+pub fn require_committed(env: &Env, gen: u64) -> Result<(), String> {
+    match committed_gen(env) {
+        Some(c) if c != gen => Err(format!(
+            "this is not the latest signed list (generation {gen}; the latest is {c}), so it was not installed"
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -114,10 +177,11 @@ pub enum SaveMode {
 /// would not validate.
 pub fn run(env: &Env, mode: SaveMode) -> Result<Value, String> {
     let base = read_base(&env.config_dir)?;
-    // Collect launchers no signed pin names (a dropped pin's, or one left by an
-    // abandoned install). The signed set itself is untouched.
-    let live: BTreeSet<String> = base.entries.iter().map(|e| e.class.clone()).collect();
-    launcher::reconcile(&env.config_dir, &live).map_err(|e| format!("launcher dir: {e}"))?;
+    // Capture rebuilds the list from the open windows, so it is the way out
+    // of an out-of-date list; Add open windows keeps the base's pins.
+    if mode == SaveMode::Merge {
+        require_current(env, &base)?;
+    }
     let windows = compositor::clients(env)?;
     let index = DesktopIndex::build(&env.app_dirs, Launcher::detect(&env.path));
     let observed = observe(&env.proc, &index, &windows)
@@ -138,6 +202,46 @@ pub fn run(env: &Env, mode: SaveMode) -> Result<Value, String> {
     reply.insert("postLaunchMs".into(), json!(base.post_launch_ms));
     reply.insert("entries".into(), json!(base.entries));
     reply.insert("candidates".into(), json!(built.candidates));
+    Ok(Value::Object(reply))
+}
+
+/// Why `propose --restore` has nothing to sign.
+pub const NOTHING_TO_RESTORE: &str =
+    "Your boot list is up to date: there is no unsaved change to recover from.";
+
+/// The `propose --restore` body, shaped like [`run`]'s: the list in
+/// `config.json`, the last one installed here, proposed again so relaunchd
+/// signs it forward as a new generation. The change that was signed and
+/// never installed is gone; this makes the list on disk bootable again.
+/// relaunchd cannot verify a base older than its head, so its review shows
+/// every pin as an addition.
+///
+/// # Errors
+///
+/// [`NOTHING_TO_RESTORE`] unless the list is out of date, a message if there
+/// is no signed list here to restore, or if `config.json` cannot be read.
+pub fn restore(env: &Env) -> Result<Value, String> {
+    let base = read_base(&env.config_dir)?;
+    if base.gen.is_none() {
+        return Err(
+            "There is no saved boot list here to restore. Use Capture open windows.".into(),
+        );
+    }
+    if !out_of_date(env, &base) {
+        return Err(NOTHING_TO_RESTORE.into());
+    }
+    let proposal = Proposal {
+        pre_launch_ms: base.pre_launch_ms,
+        post_launch_ms: base.post_launch_ms,
+        entries: base.entries.clone(),
+    };
+    let mut reply = commit_reply(&base, &proposal)?;
+    reply.insert("dropping".into(), json!([]));
+    reply.insert("merged".into(), json!([]));
+    reply.insert("preLaunchMs".into(), json!(base.pre_launch_ms));
+    reply.insert("postLaunchMs".into(), json!(base.post_launch_ms));
+    reply.insert("entries".into(), json!(base.entries));
+    reply.insert("candidates".into(), json!([]));
     Ok(Value::Object(reply))
 }
 
@@ -1037,5 +1141,147 @@ mod tests {
             (fresh.proposal.pre_launch_ms, fresh.proposal.post_launch_ms),
             (DEFAULT_PRE_LAUNCH_MS, DEFAULT_POST_LAUNCH_MS)
         );
+    }
+
+    /// A sandboxed env whose relaunchd store is `root`, with `public.json`
+    /// committed at `gen` for this uid (no file when `gen` is None).
+    fn store_at(tag: &str, gen: Option<u64>) -> (Env, std::path::PathBuf) {
+        let root =
+            std::env::temp_dir().join(format!("relaunch-fresh-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let uid = relaunch_sys::current_uid();
+        std::fs::create_dir_all(root.join(uid.to_string())).unwrap();
+        if let Some(g) = gen {
+            std::fs::write(
+                root.join(uid.to_string()).join("public.json"),
+                format!(
+                    r#"{{"v":1,"uid":{uid},"user":"u","gen":{g},"enrollmentId":"x","pubkey":"y"}}"#
+                ),
+            )
+            .unwrap();
+        }
+        let mut env = Env::from_vars(|_| None, &relaunch_sys::paths::base_dirs());
+        env.state_root = Some(root.clone());
+        (env, root)
+    }
+
+    fn base_at(gen: Option<u64>) -> Base {
+        Base {
+            gen,
+            ..Base::default()
+        }
+    }
+
+    #[test]
+    fn an_edit_is_refused_only_while_config_json_is_behind_relaunchd() {
+        let (env, root) = store_at("behind", Some(3));
+        assert_eq!(
+            require_current(&env, &base_at(Some(2))),
+            Err(OUT_OF_DATE.to_string())
+        );
+        assert_eq!(
+            require_current(&env, &base_at(None)),
+            Err(OUT_OF_DATE.to_string())
+        );
+        assert_eq!(require_current(&env, &base_at(Some(3))), Ok(()));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn nothing_to_compare_with_is_never_out_of_date() {
+        // Not enrolled, enrolled but never signed (gen 0), no store at all.
+        let (env, root) = store_at("none", None);
+        assert!(!out_of_date(&env, &base_at(None)));
+        let _ = std::fs::remove_dir_all(root);
+        let (env, root) = store_at("zero", Some(0));
+        assert!(!out_of_date(&env, &base_at(None)));
+        let _ = std::fs::remove_dir_all(root);
+        let mut env = env;
+        env.state_root = None;
+        assert!(!out_of_date(&env, &base_at(Some(1))));
+    }
+
+    #[test]
+    fn a_sandboxed_config_dir_reads_no_store() {
+        let named = Env::from_vars(
+            |n| (n == "RELAUNCH_CONFIG_DIR").then(|| "/tmp/probe".into()),
+            &relaunch_sys::paths::base_dirs(),
+        );
+        assert_eq!(named.state_root, None);
+    }
+
+    fn with_config(env: &mut Env, root: &Path, gen: u64, entries: &[Entry]) {
+        let dir = root.join("config");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(CONFIG_FILE),
+            format!(
+                r#"{{"v":{},"signed":{{"v":{},"uid":1000,"user":"u","gen":{gen},"preLaunchMs":250,"postLaunchMs":700,"entries":{}}},"signature":"{}"}}"#,
+                relaunch_core::FILE_FORMAT_VERSION,
+                relaunch_core::SIGNED_SCHEMA_VERSION,
+                serde_json::to_string(entries).unwrap(),
+                "0".repeat(128)
+            ),
+        )
+        .unwrap();
+        env.config_dir = dir;
+    }
+
+    #[test]
+    fn restore_proposes_the_installed_list_again_only_while_it_is_out_of_date() {
+        let (mut env, root) = store_at("restore", Some(3));
+        let saved = go(
+            &base(vec![]),
+            vec![seen("foot", 2, None, host("foot", "foot"))],
+        )
+        .proposal
+        .entries;
+        assert_eq!(saved.len(), 1);
+        with_config(&mut env, &root, 2, &saved);
+        let r = restore(&env).unwrap();
+        assert_eq!(r["kind"], "commit");
+        assert_eq!(r["dropping"], json!([]));
+        let p: Proposal = serde_json::from_str(r["proposalJson"].as_str().unwrap()).unwrap();
+        assert_eq!((p.pre_launch_ms, p.post_launch_ms), (250, 700));
+        assert_eq!(p.entries, saved);
+        assert_eq!(read_base(&env.config_dir).unwrap().text, r["base"]);
+        with_config(&mut env, &root, 3, &saved);
+        assert_eq!(restore(&env), Err(NOTHING_TO_RESTORE.to_string()));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn only_the_committed_generation_is_installed() {
+        let (mut env, root) = store_at("install", Some(3));
+        assert!(require_committed(&env, 2).is_err());
+        assert!(require_committed(&env, 4).is_err());
+        assert_eq!(require_committed(&env, 3), Ok(()));
+        // After a purge generations restart, whatever config.json still holds.
+        with_config(&mut env, &root, 9, &[]);
+        assert_eq!(require_committed(&env, 3), Ok(()));
+        env.state_root = None;
+        assert_eq!(require_committed(&env, 1), Ok(()));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn restore_needs_a_signed_list_to_restore() {
+        let (mut env, root) = store_at("restore-none", Some(3));
+        env.config_dir = root.join("absent");
+        assert!(restore(&env).unwrap_err().contains("no saved boot list"));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn restore_refuses_an_unparsable_config_json() {
+        let (mut env, root) = store_at("restore-bad", Some(3));
+        let dir = root.join("config");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(CONFIG_FILE), "{not json").unwrap();
+        env.config_dir = dir;
+        assert!(restore(&env)
+            .unwrap_err()
+            .contains("not a valid signed document"));
+        let _ = std::fs::remove_dir_all(root);
     }
 }

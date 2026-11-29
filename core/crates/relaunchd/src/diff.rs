@@ -41,15 +41,63 @@ pub struct Diff {
     /// What the change means, in plain language: one row per app that will
     /// open at login, and the ones that no longer will. Shown verbatim.
     pub summary: String,
-    /// The short credential-prompt text: the same summary, bounded. Never
-    /// carries a launch command.
+    /// The one-line credential-prompt text ([`MAX_PROMPT_BYTES`]): the check
+    /// code the summary also shows, then what changes. Never carries a launch
+    /// command.
     pub prompt: String,
 }
 
-/// The fixed credential-prompt line shown above the fingerprint request. The
-/// panel already shows the full reviewed change (summary + diff); this stays a
-/// single short line and never names apps or carries any exec text.
-pub const APPROVE_PROMPT: &str = "Approve this change to your Relaunch login config.";
+/// Byte cap on the credential prompt. The dialog shows one line and cuts the
+/// middle out of a longer one.
+pub const MAX_PROMPT_BYTES: usize = 160;
+/// How many new or changed apps the prompt names, and how much of each name.
+const PROMPT_NAMES: usize = 2;
+const PROMPT_NAME_CHARS: usize = 16;
+
+/// One app name for the prompt: cut short, then quoted and escaped. `$` is
+/// escaped too, because polkit expands `$(key)` in a message.
+fn prompt_name(e: &Entry) -> String {
+    let full = name(e);
+    let mut short: String = full.chars().take(PROMPT_NAME_CHARS).collect();
+    if short.len() < full.len() {
+        short.push_str("...");
+    }
+    let quoted = q(&short).replace('$', "\\x24");
+    // Escapes can make a short name long; such a name is not worth reading.
+    if quoted.len() > 2 * PROMPT_NAME_CHARS {
+        return "\"?\"".to_owned();
+    }
+    quoted
+}
+
+/// The credential prompt. The check code comes first, so nothing in a name can
+/// stand in for it.
+fn prompt(code: &str, opens: &[App<'_>], stops: usize, delays_changed: bool) -> String {
+    let plural = if opens.len() == 1 { "" } else { "s" };
+    let mut out = format!(
+        "Relaunch {code}: opens {} app{plural} at login",
+        opens.len()
+    );
+    if stops > 0 {
+        let _ = write!(out, ", stops {stops}");
+    }
+    if delays_changed {
+        out.push_str(", new delays");
+    }
+    let touched: Vec<&App<'_>> = opens.iter().filter(|a| a.mark != Mark::Same).collect();
+    if !touched.is_empty() {
+        let names: Vec<String> = touched
+            .iter()
+            .take(PROMPT_NAMES)
+            .map(|a| prompt_name(a.entry))
+            .collect();
+        let _ = write!(out, "; new or changed: {}", names.join(", "));
+        if touched.len() > names.len() {
+            let _ = write!(out, " and {} more", touched.len() - names.len());
+        }
+    }
+    out
+}
 
 /// Escape a value so nothing it contains can forge or reorder structure in the
 /// review surface: C0/C1 controls, DEL, backslash, and any non-ASCII byte (incl.
@@ -221,9 +269,8 @@ fn index(cfg: &SignedConfig) -> BTreeMap<&str, &Entry> {
 }
 
 /// Compute the full escaped diff base -> proposal, enforcing the D7 caps.
-/// `digest_short` is the spec §3.1 header tie between the panel and the signed
-/// bytes (a short hash of the proposal's canonical bytes, supplied by the
-/// engine). `has_change == false` means nothing to authorize.
+/// `code` is the check code (`txn::check_code`) that ties the review and the
+/// credential prompt to the bytes that will be signed. `has_change == false` means nothing to authorize.
 ///
 /// # Errors
 ///
@@ -232,7 +279,7 @@ fn index(cfg: &SignedConfig) -> BTreeMap<&str, &Entry> {
 pub fn compute(
     base: &SignedConfig,
     proposal: &SignedConfig,
-    digest_short: &str,
+    code: &str,
 ) -> Result<Diff, DiffError> {
     let old = index(base);
     let new = index(proposal);
@@ -279,14 +326,21 @@ pub fn compute(
         return Err(DiffError::TooManyChanges(changed));
     }
     let (opens, stops) = apps(&old, &new);
-    let summary_lines = summary(&opens, &stops, delays_changed.then_some((was, now)));
+    let mut summary_lines = vec![format!(
+        "Check code: {code}. The system dialog must show the same code."
+    )];
+    summary_lines.extend(summary(
+        &opens,
+        &stops,
+        delays_changed.then_some((was, now)),
+    ));
     for l in lines.iter().chain(&summary_lines) {
         if l.len() > MAX_LINE_BYTES {
             return Err(DiffError::LineTooLong);
         }
     }
     let has_change = changed > 0 || delays_changed;
-    let header = format!("Relaunch: {changed} login-start change(s) [{digest_short}]\n");
+    let header = format!("Relaunch: {changed} login-start change(s) [{code}]\n");
     let rendered = header + &lines.join("\n");
     let summary = summary_lines.join("\n");
     if rendered.len() + summary.len() > MAX_DIFF_BYTES {
@@ -297,6 +351,6 @@ pub fn compute(
         has_change,
         rendered,
         summary,
-        prompt: APPROVE_PROMPT.to_string(),
+        prompt: prompt(code, &opens, stops.len(), delays_changed),
     })
 }

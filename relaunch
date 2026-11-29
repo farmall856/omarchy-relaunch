@@ -2,10 +2,52 @@
 # omarchy-relaunch bar widget engine shim. The engine is the root-owned Rust
 # binary the system package installs; this copy on PATH and in the plugin
 # folder only hands over to it, so a user-writable file never decides what the
-# engine does.
+# engine does. Once that package is gone, all it can still do is remove this
+# user's part of Relaunch (`relaunch uninstall --yes`). Nothing up to the exec
+# reads the environment.
 ENGINE=/usr/lib/omarchy-relaunch/relaunch
-if [[ ! -x "$ENGINE" ]]; then
-  printf 'relaunch: the engine is not installed (%s); install the omarchy-relaunch package\n' "$ENGINE" >&2
-  exit 127
+if [[ -x "$ENGINE" ]]; then
+  exec "$ENGINE" "$@"
 fi
-exec "$ENGINE" "$@"
+
+STATE=/var/lib/omarchy-relaunch
+
+# hyprland.lua without our marked bootstrap, otherwise byte for byte, written
+# through a symlink and with its mode kept.
+unhook() {
+  local lua tmp
+  lua="$(realpath -e -- "$HOME/.config/hypr/hyprland.lua" 2>/dev/null)" || return 0
+  grep -q 'omarchy-relaunch' -- "$lua" || return 0
+  tmp="$(mktemp -- "$lua.XXXXXX")" || return 1
+  if cp -p -- "$lua" "$tmp" && LC_ALL=C awk '
+    function ours(l) { return l ~ /omarchy-relaunch\/(anchor|relaunch)\.lua/ && l ~ /dofile/ }
+    held { held = 0; if (ours($0)) next; print "-- omarchy-relaunch" }
+    $0 == "-- omarchy-relaunch" { held = 1; next }
+    $0 == "pcall(dofile, \"/usr/share/omarchy-relaunch/anchor.lua\")" { next }
+    { print }
+    END { if (held) print "-- omarchy-relaunch" }' "$lua" >"$tmp" \
+    && { [[ -z "$(tail -c 1 -- "$lua")" ]] || truncate -s -1 -- "$tmp"; } \
+    && mv -f -- "$tmp" "$lua"; then
+    return 0
+  fi
+  rm -f -- "$tmp"
+  return 1
+}
+
+# A function, so bash has read all of it before it removes this file.
+teardown() {
+  local bin="$HOME/.local/bin/relaunch"
+  unhook || { echo "relaunch: could not edit hyprland.lua; nothing else was removed" >&2; return 1; }
+  rm -rf -- "${XDG_CONFIG_HOME:-$HOME/.config}/omarchy-relaunch" \
+    "$HOME/.config/omarchy/plugins/io.github.laytonf.relaunch" || return 1
+  if grep -qs 'omarchy-relaunch bar widget' -- "$bin"; then rm -f -- "$bin" || return 1; fi
+  if [[ -e "$STATE/$UID" ]]; then
+    printf 'relaunch: removed, except your signing key, which only root can delete:\n  sudo rm -rf %s\n' "$STATE/$UID" >&2
+    return 1
+  fi
+  echo "Relaunch removed."
+}
+
+if [[ "$*" == "uninstall --yes" && -n "${HOME:-}" ]]; then teardown; exit; fi
+printf 'relaunch: the engine is not installed (%s); install the omarchy-relaunch package, or run "relaunch uninstall --yes" to remove the rest of Relaunch\n' "$ENGINE" >&2
+exit 127

@@ -29,6 +29,8 @@ import json, shlex, sys
 r = json.load(open(sys.argv[1])); b = json.load(open(sys.argv[2]))
 assert isinstance(b.pop("staggerSeconds"), int)
 assert all(isinstance(r.pop(k), int) for k in ("preLaunchMs", "postLaunchMs"))
+# Rust-only (DOOD); a fixtures build reads no relaunchd store, so false.
+assert r.pop("outOfDate") is False
 assert set(r) == set(b), (set(r) ^ set(b))
 other = {k for k in r if k != "rows" and r[k] != b[k]}
 assert not other, other

@@ -344,7 +344,7 @@ fn reduce_before_authorize_invalidates_the_transaction() {
         .unwrap();
     // A reduce lands first: it invalidates the pending transaction.
     let _ = eng
-        .reduce(UID, USER, &base, &[ReduceOp::Drop(pin("b"))])
+        .reduce(UID, USER, ":1.1", &base, &[ReduceOp::Drop(pin("b"))])
         .unwrap();
     let r = eng.authorize(UID, ":1.1", &p2.txid.unwrap());
     assert!(matches!(r, Err(EngineError::NoSuchTransaction)));
@@ -388,7 +388,7 @@ fn concurrent_reduce_during_challenge_makes_commit_stale() {
         calls: Arc::new(Mutex::new(vec![])),
         on_challenge: Some(Box::new(move || {
             eng2_cb
-                .reduce(UID, USER, &base_for_cb, &[ReduceOp::Drop(pin("b"))])
+                .reduce(UID, USER, ":1.1", &base_for_cb, &[ReduceOp::Drop(pin("b"))])
                 .unwrap();
         })),
     };
@@ -426,7 +426,7 @@ fn reduce_disable_and_drop_sign_a_new_generation() {
         .unwrap();
     let base = eng.authorize(UID, ":1.1", &p.txid.unwrap()).unwrap();
     let reduced = eng
-        .reduce(UID, USER, &base, &[ReduceOp::Drop(pin("a"))])
+        .reduce(UID, USER, ":1.1", &base, &[ReduceOp::Drop(pin("a"))])
         .unwrap();
     // gen advanced to 2, one entry remains, verifies.
     assert_eq!(verify_returned(&dir, &reduced, 2), 1);
@@ -443,7 +443,7 @@ fn reduce_requires_a_verifying_base() {
     let base = eng.authorize(UID, ":1.1", &p.txid.unwrap()).unwrap();
     let mut s = String::from_utf8(base).unwrap();
     s = s.replace("run-a", "tampered1234");
-    let r = eng.reduce(UID, USER, s.as_bytes(), &[ReduceOp::Drop(pin("a"))]);
+    let r = eng.reduce(UID, USER, ":1.1", s.as_bytes(), &[ReduceOp::Drop(pin("a"))]);
     assert!(matches!(r, Err(EngineError::Verify(_))));
 }
 
@@ -458,7 +458,7 @@ fn purge_removes_state_and_then_reduce_is_not_enrolled() {
     let base = eng.authorize(UID, ":1.1", &p.txid.unwrap()).unwrap();
     eng.purge(UID, ":1.1").unwrap();
     assert!(Store::new(dir.0.clone()).current(UID).unwrap().is_none());
-    let r = eng.reduce(UID, USER, &base, &[ReduceOp::Drop(pin("a"))]);
+    let r = eng.reduce(UID, USER, ":1.1", &base, &[ReduceOp::Drop(pin("a"))]);
     assert!(matches!(r, Err(EngineError::NotEnrolled)));
 }
 
@@ -509,8 +509,121 @@ fn purge_asks_for_its_own_action_and_a_denial_deletes_nothing() {
         [AuthAction::Authorize, AuthAction::Purge]
     );
     // Still enrolled: a reduce on the same base works.
-    eng.reduce(UID, USER, &base, &[ReduceOp::Disable(pin("a"))])
+    eng.reduce(UID, USER, ":1.1", &base, &[ReduceOp::Disable(pin("a"))])
         .unwrap();
+}
+
+#[test]
+fn reduce_leaves_another_connections_transaction_alone() {
+    let dir = TmpDir::new("reduce-other");
+    let clock = FixedClock(Arc::new(AtomicU64::new(0)));
+    let eng = engine(&dir, &clock, TestAuth::allow());
+    let two = || proposal(vec![entry("a", 1), entry("b", 1)]);
+    let p = eng.prepare(UID, USER, ":1.1", None, two()).unwrap();
+    let base = eng.authorize(UID, ":1.1", &p.txid.unwrap()).unwrap();
+    let p = eng
+        .prepare(
+            UID,
+            USER,
+            ":1.1",
+            Some(&base),
+            proposal(vec![entry("a", 3)]),
+        )
+        .unwrap();
+    let drop_b = [ReduceOp::Drop(pin("b"))];
+    let r = eng.reduce(UID, USER, ":1.2", &base, &drop_b);
+    assert!(matches!(r, Err(EngineError::Busy)));
+    assert!(eng.authorize(UID, ":1.1", &p.txid.unwrap()).is_ok());
+
+    // An expired transaction holds nothing up.
+    let dir = TmpDir::new("reduce-expired");
+    let eng = engine(&dir, &clock, TestAuth::allow());
+    let p = eng.prepare(UID, USER, ":1.1", None, two()).unwrap();
+    let base = eng.authorize(UID, ":1.1", &p.txid.unwrap()).unwrap();
+    eng.prepare(
+        UID,
+        USER,
+        ":1.1",
+        Some(&base),
+        proposal(vec![entry("a", 3)]),
+    )
+    .unwrap();
+    clock.0.store(100_000, Ordering::SeqCst);
+    assert!(eng.reduce(UID, USER, ":1.2", &base, &drop_b).is_ok());
+}
+
+#[test]
+fn a_reduce_that_changes_nothing_touches_nothing() {
+    let dir = TmpDir::new("reduce-noop");
+    let clock = FixedClock(Arc::new(AtomicU64::new(0)));
+    let eng = engine(&dir, &clock, TestAuth::allow());
+    let mut off = entry("a", 1);
+    off.enabled = false;
+    let p = eng
+        .prepare(UID, USER, ":1.1", None, proposal(vec![off, entry("b", 1)]))
+        .unwrap();
+    let base = eng.authorize(UID, ":1.1", &p.txid.unwrap()).unwrap();
+    let gen = || Store::new(dir.0.clone()).current(UID).unwrap().unwrap().gen;
+    let before = gen();
+    let p = eng
+        .prepare(
+            UID,
+            USER,
+            ":1.1",
+            Some(&base),
+            proposal(vec![entry("b", 3)]),
+        )
+        .unwrap();
+    for ops in [
+        vec![],
+        vec![ReduceOp::Disable(pin("a"))],
+        vec![ReduceOp::Drop(pin("absent"))],
+    ] {
+        let r = eng.reduce(UID, USER, ":1.1", &base, &ops);
+        assert!(matches!(r, Err(EngineError::BadOp(_))));
+    }
+    assert_eq!(gen(), before);
+    assert!(eng.authorize(UID, ":1.1", &p.txid.unwrap()).is_ok());
+}
+
+#[test]
+fn one_purge_check_per_uid_and_a_disconnect_cancels_it() {
+    let dir = TmpDir::new("purge-one");
+    let clock = FixedClock(Arc::new(AtomicU64::new(0)));
+    let enroll = engine(&dir, &clock, TestAuth::allow());
+    let p = enroll
+        .prepare(UID, USER, ":1.1", None, proposal(vec![entry("a", 1)]))
+        .unwrap();
+    enroll.authorize(UID, ":1.1", &p.txid.unwrap()).unwrap();
+
+    let trigger: Trigger = Arc::default();
+    let fire = trigger.clone();
+    let auth = TestAuth {
+        on_challenge: Some(Box::new(move || {
+            if let Some(cb) = fire.lock().unwrap().take() {
+                cb();
+            }
+        })),
+        ..TestAuth::allow()
+    };
+    let cancelled: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+    let seen = cancelled.clone();
+    let eng = Arc::new(
+        Engine::new(Store::new(dir.0.clone()), clock, auth)
+            .with_invalidate_hook(Arc::new(move |_uid, id| seen.lock().unwrap().push(id))),
+    );
+    let inner = eng.clone();
+    *trigger.lock().unwrap() = Some(Box::new(move || {
+        assert!(matches!(inner.purge(UID, ":1.8"), Err(EngineError::Busy)));
+        inner.invalidate_sender(":1.9");
+    }));
+    // The dialog is answered yes, but after its caller left.
+    assert!(matches!(eng.purge(UID, ":1.9"), Err(EngineError::Stale)));
+    assert!(matches!(&cancelled.lock().unwrap()[..], [Some(_)]));
+    assert!(Store::new(dir.0.clone()).current(UID).unwrap().is_some());
+    // The slot is free again.
+    eng.purge(UID, ":1.8").unwrap();
+    assert!(Store::new(dir.0.clone()).current(UID).unwrap().is_none());
 }
 
 #[test]
@@ -534,9 +647,9 @@ fn reduce_never_asks_for_a_credential() {
         .unwrap();
     let base = eng.authorize(UID, ":1.1", &p.txid.unwrap()).unwrap();
     let base = eng
-        .reduce(UID, USER, &base, &[ReduceOp::Disable(pin("a"))])
+        .reduce(UID, USER, ":1.1", &base, &[ReduceOp::Disable(pin("a"))])
         .unwrap();
-    eng.reduce(UID, USER, &base, &[ReduceOp::Drop(pin("b"))])
+    eng.reduce(UID, USER, ":1.1", &base, &[ReduceOp::Drop(pin("b"))])
         .unwrap();
     assert_eq!(
         *actions.lock().unwrap(),
@@ -560,7 +673,7 @@ fn store_rejects_generation_regression() {
 }
 
 #[test]
-fn message_is_the_fixed_prompt_without_the_code_or_exec_text() {
+fn the_message_and_the_review_show_one_check_code_and_no_exec_text() {
     let dir = TmpDir::new("msg");
     let clock = FixedClock(Arc::new(AtomicU64::new(0)));
     let calls = Arc::new(Mutex::new(vec![]));
@@ -583,7 +696,14 @@ fn message_is_the_fixed_prompt_without_the_code_or_exec_text() {
         .unwrap();
     eng.authorize(UID, ":1.1", &p.txid.unwrap()).unwrap();
     let msg = calls.lock().unwrap()[0].clone();
-    assert_eq!(msg, relaunchd::diff::APPROVE_PROMPT, "{msg}");
+    let code = msg
+        .strip_prefix("Relaunch ")
+        .and_then(|m| m.split(':').next())
+        .unwrap();
+    assert_eq!(code.len(), 19, "{msg}");
+    assert!(p.summary.starts_with(&format!("Check code: {code}.")));
+    assert!(p.rendered_diff.contains(&format!("[{code}]")));
+    assert!(msg.contains("secretapp"), "{msg}");
     assert!(p.summary.contains("secretapp"), "{}", p.summary);
     assert!(
         !msg.contains(&p.code.unwrap()),

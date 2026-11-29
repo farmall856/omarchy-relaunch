@@ -2,15 +2,13 @@
 //! the lifecycle is testable without a system bus.
 //!
 //! `run_commit` holds one service connection (spec §5.1) from Prepare, across
-//! the human pause, through Authorize. Input stays watched DURING Authorize
-//! (Sol #4): a cancel, EOF, oversize or malformed frame while polkit is pending
-//! withdraws the transaction — the function returns without emitting
-//! `committed`, and the caller drops the connection, which the service observes
-//! as a disconnect and invalidates. A duplicate `authorize` is ignored. When
-//! Authorize completes, the pending input read is dropped and the function
-//! returns at once, whether or not the parent still holds the pipe open.
+//! the human pause, through Authorize. Until the decision, a cancel, EOF,
+//! oversize or malformed frame withdraws the transaction. Once Authorize is
+//! sent, input is no longer read: relaunchd may sign as soon as polkit
+//! answers, so its result is always awaited and emitted.
 
 use std::future::Future;
+use std::time::Duration;
 
 use relaunch_core::{MAX_CLASS_LEN, MAX_REDUCE_OPS, MAX_REQUEST_BYTES};
 use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt};
@@ -64,6 +62,11 @@ impl Outcome {
         }
     }
 }
+
+/// How long Authorize may take. relaunchd ends its own check within its
+/// 180-second lease, so only a service that has stopped answering reaches this.
+const AUTHORIZE_TIMEOUT: Duration = Duration::from_secs(240);
+const NO_ANSWER: &str = "relaunchd did not answer, so this change may or may not have been made. If the panel says your last change was lost, restore your last saved list.";
 
 async fn emit<W: AsyncWrite + Unpin>(out: &mut W, event: &Event) {
     let mut line = event.to_line();
@@ -151,27 +154,22 @@ where
         _ => return Outcome::Cancelled,
     }
 
-    let auth = svc.authorize(txid);
-    tokio::pin!(auth);
-    loop {
-        tokio::select! {
-            // Input first: if a cancel and the result are both ready, withdraw.
-            biased;
-            frame = read_frame(input, MAX_DECISION_FRAME) => match frame {
-                // A duplicate authorize is ignored: keep waiting.
-                Ok(Frame::Line(l)) if parse_decision(&l) == Ok(Decision::Authorize) => {}
-                _ => return Outcome::Cancelled,
-            },
-            result = &mut auth => {
-                return match result.and_then(committed_config) {
-                    Ok(config) => {
-                        emit(out, &Event::Committed { config }).await;
-                        Outcome::Committed
-                    }
-                    Err(e) => fail(out, format!("authorize failed: {e}")).await,
-                };
-            }
+    // Once Authorize is sent, its result is always reported: relaunchd may
+    // sign the moment polkit answers, and a signed list that is not reported
+    // is never installed, which leaves the boot list unable to verify. To
+    // stop a change now, the user denies it in the system dialog. Further
+    // input is not read.
+    let Ok(answer) = tokio::time::timeout(AUTHORIZE_TIMEOUT, svc.authorize(txid)).await else {
+        // No event: an `error` event means nothing was signed, and here that
+        // is not known. The panel shows this message from stderr.
+        return Outcome::Failed(NO_ANSWER.to_owned());
+    };
+    match answer.and_then(committed_config) {
+        Ok(config) => {
+            emit(out, &Event::Committed { config }).await;
+            Outcome::Committed
         }
+        Err(e) => fail(out, format!("authorize failed: {e}")).await,
     }
 }
 
@@ -447,38 +445,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn cancel_while_authorize_is_pending_withdraws_without_committing() {
-        // Sol #4: cancellation must win against an in-flight authorization.
+    async fn a_cancel_after_authorize_still_reports_the_signed_list() {
+        // relaunchd signs when polkit answers; a cancel that arrives while it
+        // is asking must not discard a list it already committed.
         let mut h = start_commit(b"0123456789abcdef");
         h.send(PREPARE).await;
         h.next_event().await;
         h.send("{\"decision\":\"authorize\"}\n").await;
-        // Authorize is now awaiting polkit (no permit). The user cancels.
         tokio::time::sleep(Duration::from_millis(20)).await;
         h.send("{\"decision\":\"cancel\"}\n").await;
-        let release = h.release.clone();
+        h.release.add_permits(1);
         let (o, calls, rest) = h.outcome().await;
-        // A late success after the withdrawal must change nothing.
-        release.add_permits(1);
-        assert_eq!(o, Outcome::Cancelled);
+        assert_eq!(o, Outcome::Committed);
         assert_eq!(calls.authorizes.load(Ordering::SeqCst), 1);
-        assert!(
-            !rest.contains("committed"),
-            "a withdrawn txn emitted: {rest}"
-        );
+        assert_eq!(rest.matches("committed").count(), 1, "{rest}");
     }
 
     #[tokio::test]
-    async fn eof_while_authorize_is_pending_withdraws() {
+    async fn eof_after_authorize_still_reports_the_signed_list() {
         let mut h = start_commit(b"0123456789abcdef");
         h.send(PREPARE).await;
         h.next_event().await;
         h.send("{\"decision\":\"authorize\"}\n").await;
         tokio::time::sleep(Duration::from_millis(20)).await;
         h.to_helper.shutdown().await.unwrap();
+        h.release.add_permits(1);
         let (o, _, rest) = h.outcome().await;
-        assert_eq!(o, Outcome::Cancelled);
-        assert!(!rest.contains("committed"));
+        assert_eq!(o, Outcome::Committed);
+        assert!(rest.contains("committed"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswered_authorize_ends_without_claiming_nothing_was_signed() {
+        let mut h = start_commit(b"0123456789abcdef");
+        h.send(PREPARE).await;
+        h.next_event().await;
+        h.send("{\"decision\":\"authorize\"}\n").await;
+        tokio::time::sleep(Duration::from_secs(200)).await;
+        assert!(!h.task.is_finished(), "relaunchd's own lease comes first");
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let (o, _, rest) = h.outcome().await;
+        assert_eq!(o, Outcome::Failed(NO_ANSWER.to_owned()));
+        assert_eq!(rest, "", "no error event");
     }
 
     #[tokio::test]

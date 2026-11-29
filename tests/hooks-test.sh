@@ -258,9 +258,14 @@ cmp -s "$T/hyprland.before" "$T/hyprland.lua" || fail "uninstall must restore hy
 # --- the shipped `relaunch` is a shim to the root-owned engine ---
 SHIM="$ROOT/relaunch"
 [[ "$(grep -c '^ENGINE=/usr/lib/omarchy-relaunch/relaunch$' "$SHIM")" == 1 ]] || fail "the shim must name the fixed engine path"
-grep -qE '\$\{?(RELAUNCH|PATH|HOME|PREFIX|XDG)' "$SHIM" && fail "the shim must not consult the environment"
 # shellcheck disable=SC2016 # matching the shim's literal source text
-grep -qx 'exec "$ENGINE" "$@"' "$SHIM" || fail "the shim must exec the engine with its arguments"
+grep -qx '  exec "$ENGINE" "$@"' "$SHIM" || fail "the shim must exec the engine with its arguments"
+# Up to the exec it reads no environment; its teardown, which runs only without
+# an engine, finds this user's files through HOME and XDG_CONFIG_HOME alone.
+# shellcheck disable=SC2016 # the shim's literal source text
+sed '/^  exec "\$ENGINE"/q' "$SHIM" | grep -qE '\$\{?(RELAUNCH|PATH|HOME|PREFIX|XDG)' \
+  && fail "the shim must not consult the environment to run the engine"
+grep -qE '\$\{?(RELAUNCH|PATH|PREFIX)' "$SHIM" && fail "the shim's teardown must not take a path from an override"
 if [[ ! -e /usr/lib/omarchy-relaunch/relaunch ]]; then
   code=0; err="$("$SHIM" list --json 2>&1 >/dev/null)" || code=$?
   [[ "$code" == 127 && "$err" == *"engine is not installed"* ]] || fail "a missing engine must fail clearly (exit $code: $err)"

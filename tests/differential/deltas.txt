@@ -100,3 +100,10 @@ DINV boot-skip
 DINV boot-disable
 DINV boot-enable
 DINV reload
+DOOD list
+DOOD list-signed
+DOOD boot-skip-json-signed
+DOOD boot-skip
+DOOD boot-disable
+DOOD boot-enable
+DOOD reload

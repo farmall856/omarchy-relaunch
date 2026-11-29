@@ -107,6 +107,9 @@ fn words(exec: &str) -> Option<Result<Vec<String>, ()>> {
                 }
                 return None;
             }
+            // Tilde and brace expansion.
+            '~' if !started => return None,
+            '{' => return None,
             '#' if !started => break,
             c => {
                 cur.push(c);
@@ -339,6 +342,12 @@ mod tests {
             w(&["/opt/My App/run", "--x"])
         );
         assert_eq!(plain_argv(r"a\ b c"), w(&["a b", "c"]));
+        assert_eq!(plain_argv("code ~/x"), None);
+        assert_eq!(plain_argv("code /x/{a,b}"), None);
+        assert_eq!(
+            plain_argv("code '~/x' a~ '{a,b}'"),
+            w(&["code", "~/x", "a~", "{a,b}"])
+        );
         for shell in [
             "app | tee log",
             "cd /x && app",

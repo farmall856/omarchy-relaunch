@@ -177,12 +177,13 @@ pub fn run(
     let pre = Duration::from_millis(u64::from(cfg.pre_launch_ms));
     let post = Duration::from_millis(u64::from(cfg.post_launch_ms.max(MIN_POST_LAUNCH_MS)));
 
-    // Relaunch itself is never launched: that would recurse.
-    let mut order: Vec<&Entry> = cfg
+    // Relaunch itself is never launched: that would recurse. It is recorded,
+    // so the boot log says why it did not open.
+    let (own, mut order): (Vec<&Entry>, Vec<&Entry>) = cfg
         .entries
         .iter()
-        .filter(|e| e.enabled && !is_relaunch_exec(&e.exec))
-        .collect();
+        .filter(|e| e.enabled)
+        .partition(|e| is_relaunch_exec(&e.exec));
     order.sort_by(|a, b| (a.workspace, &a.class).cmp(&(b.workspace, &b.class)));
     let groups = groups(&order);
     let rounds = groups.iter().map(Vec::len).max().unwrap_or(0);
@@ -193,7 +194,7 @@ pub fn run(
         .into_iter()
         .map(|w| w.address)
         .collect();
-    let mut launches: Vec<Launch> = Vec::new();
+    let mut launches: Vec<Launch> = own.into_iter().map(refused).collect();
     for round in 0..rounds {
         if round > 0 {
             host.sleep(post);
@@ -245,6 +246,23 @@ pub fn run(
         post_launch_ms: cfg.post_launch_ms.max(MIN_POST_LAUNCH_MS),
         launches,
         ..record(if landed { "landed" } else { "launched" }, "")
+    }
+}
+
+/// The record of an entry that would start Relaunch itself.
+fn refused(entry: &Entry) -> Launch {
+    Launch {
+        class: entry.class.clone(),
+        window_class: entry.window_class.clone(),
+        label: entry.label.clone(),
+        workspace: entry.workspace,
+        float: entry.float,
+        exec: entry.exec.clone(),
+        status: "failed",
+        pid: None,
+        error: Some("not launched: it would start Relaunch again".to_owned()),
+        placement: None,
+        exit: None,
     }
 }
 
@@ -1097,7 +1115,7 @@ mod tests {
         let mut off = entry(2, "Off", "off", 1);
         off.enabled = false;
         let mut host = Fake::new();
-        go(
+        let r = go(
             "filter",
             doc(
                 0,
@@ -1110,6 +1128,10 @@ mod tests {
             ),
             &mut host,
         );
+        let own = r.launches.iter().find(|l| l.window_class == "Self");
+        let own = own.expect("it is in the boot log");
+        assert_eq!((own.status, own.pid), ("failed", None));
+        assert!(own.error.as_deref().unwrap_or("").contains("Relaunch"));
         let launched: Vec<&String> = host
             .events
             .iter()

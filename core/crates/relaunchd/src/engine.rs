@@ -17,7 +17,7 @@ use relaunch_core::{
 };
 
 use crate::store::{Store, StoreError};
-use crate::txn::{digest_of, new_txid, Clock, State, Transaction, DEFAULT_TTL_SECS};
+use crate::txn::{check_code, digest_of, new_txid, Clock, State, Transaction, DEFAULT_TTL_SECS};
 
 /// One trusted-path check. `cancellation_id` identifies this exact check so it,
 /// and only it, can be cancelled on invalidation; `deadline` is the
@@ -29,8 +29,8 @@ pub struct AuthRequest<'a> {
     pub uid: u32,
     /// The caller's unique bus name, the polkit subject.
     pub sender: &'a str,
-    /// The short `polkit.message`: the plain-language summary, bounded; never
-    /// exec text.
+    /// The one-line `polkit.message`: for Authorize, the check code and a
+    /// short form of the change; never exec text.
     pub message: &'a str,
     /// Identifies this check, so exactly it can be cancelled.
     pub cancellation_id: &'a str,
@@ -156,6 +156,14 @@ pub struct PrepareOk {
 #[derive(Default)]
 struct Cell {
     pending: Option<Transaction>,
+    purge: Option<PurgeCheck>,
+}
+
+/// The one Purge credential check a uid may have open.
+struct PurgeCheck {
+    sender: String,
+    check_id: String,
+    started_secs: u64,
 }
 
 /// The single serialization point for every per-uid operation (spec §5.2).
@@ -300,8 +308,7 @@ impl<C: Clock, A: Authenticator> Engine<C, A> {
         let base = self.verified_base(uid, user, base_json);
         let cfg = Self::build_proposal(uid, user, next_gen, proposal)?;
         let digest = digest_of(&cfg);
-        let digest_short = hex::encode(&digest[..4]);
-        let diff = crate::diff::compute(&base, &cfg, &digest_short)?;
+        let diff = crate::diff::compute(&base, &cfg, &check_code(&digest))?;
         if !diff.has_change {
             return Ok(PrepareOk {
                 txid: None,
@@ -438,26 +445,35 @@ impl<C: Clock, A: Authenticator> Engine<C, A> {
     }
 
     /// Reduce: disable/drop only, on a verified base. No prompt (`allow_any`).
-    /// Invalidates any pending transaction first.
+    /// A change that does nothing is refused and leaves everything alone.
+    /// Otherwise the caller's own pending transaction is invalidated; another
+    /// connection's is not, because Reduce asks for no credential.
     ///
     /// # Errors
     ///
-    /// An [`EngineError`] if the base does not verify, an op names an unknown
-    /// class, or the commit fails.
+    /// [`EngineError::Busy`] while another connection's transaction is live; an
+    /// [`EngineError`] if the base does not verify, an op names an unknown
+    /// class, the ops change nothing, or the commit fails.
     pub fn reduce(
         &self,
         uid: u32,
         user: &str,
+        sender: &str,
         base_json: &[u8],
         ops: &[ReduceOp],
     ) -> Result<Vec<u8>, EngineError> {
         let cell = self.cell(uid);
         let mut guard = plock(&cell);
-        // Invalidate any in-flight transaction and cancel its polkit check
-        // (reviewer D3), same as Purge does.
-        let cancelled = guard.pending.take().and_then(|t| t.check_id);
+        let now = self.clock.now_secs();
+        if guard
+            .pending
+            .as_ref()
+            .is_some_and(|t| t.sender != sender && !t.expired_at(now))
+        {
+            return Err(EngineError::Busy);
+        }
 
-        let result = (|| {
+        let (new_gen, cfg) = (|| {
             let (gen, _eid, Some(pk)) = self.head(uid)? else {
                 return Err(EngineError::NotEnrolled);
             };
@@ -466,7 +482,7 @@ impl<C: Clock, A: Authenticator> Engine<C, A> {
             let base = relaunch_core::parse_and_verify(base_json, &vk, uid, user, gen)
                 .map_err(|e| EngineError::Verify(format!("{e:?}")))?;
 
-            let mut entries = base.entries;
+            let mut entries = base.entries.clone();
             for op in ops {
                 match op {
                     ReduceOp::Disable(class) => {
@@ -485,6 +501,9 @@ impl<C: Clock, A: Authenticator> Engine<C, A> {
                     }
                 }
             }
+            if entries == base.entries {
+                return Err(EngineError::BadOp("nothing to change".into()));
+            }
             let new_gen = gen.checked_add(1).ok_or(EngineError::GenExhausted)?;
             let cfg = SignedConfig {
                 v: SIGNED_SCHEMA_VERSION,
@@ -495,8 +514,12 @@ impl<C: Clock, A: Authenticator> Engine<C, A> {
                 post_launch_ms: base.post_launch_ms,
                 entries,
             };
-            self.commit(uid, user, new_gen, cfg)
-        })();
+            Ok((new_gen, cfg))
+        })()?;
+        // Invalidate the pending transaction and cancel its polkit check
+        // (reviewer D3), same as Purge does.
+        let cancelled = guard.pending.take().and_then(|t| t.check_id);
+        let result = self.commit(uid, user, new_gen, cfg);
         drop(guard);
         self.fire_invalidate(uid, cancelled);
         result
@@ -508,14 +531,34 @@ impl<C: Clock, A: Authenticator> Engine<C, A> {
     /// denied or failed check touches nothing. The per-uid guard is held
     /// THROUGH `Store::purge` (reviewer #4), so a same-uid Prepare/commit cannot
     /// interleave with the filesystem mutation and leave a pending txn against
-    /// a just-removed enrollment.
+    /// a just-removed enrollment. One check runs per uid, and it is cancelled
+    /// when its caller disconnects: an answer after that deletes nothing.
     ///
     /// # Errors
     ///
-    /// [`EngineError::AuthDenied`] / [`EngineError::AuthError`] if the check
+    /// [`EngineError::Busy`] while this uid's Purge check is open;
+    /// [`EngineError::Stale`] if the caller left; [`EngineError::AuthDenied`] / [`EngineError::AuthError`] if the check
     /// refuses or cannot run; a store failure while deleting the uid's state.
     pub fn purge(&self, uid: u32, sender: &str) -> Result<(), EngineError> {
         let check_id = hex::encode(new_txid().map_err(EngineError::AuthError)?);
+        let cell = self.cell(uid);
+        {
+            let mut guard = plock(&cell);
+            let now = self.clock.now_secs();
+            // A check past its deadline has ended; its record is only a leftover.
+            if guard
+                .purge
+                .as_ref()
+                .is_some_and(|p| now.saturating_sub(p.started_secs) <= PURGE_DEADLINE.as_secs())
+            {
+                return Err(EngineError::Busy);
+            }
+            guard.purge = Some(PurgeCheck {
+                sender: sender.to_string(),
+                check_id: check_id.clone(),
+                started_secs: now,
+            });
+        }
         let req = AuthRequest {
             action: AuthAction::Purge,
             uid,
@@ -524,12 +567,19 @@ impl<C: Clock, A: Authenticator> Engine<C, A> {
             cancellation_id: &check_id,
             deadline: PURGE_DEADLINE,
         };
-        if !self.auth.authorize(req).map_err(EngineError::AuthError)? {
-            return Err(EngineError::AuthDenied);
-        }
-        let cell = self.cell(uid);
+        let answer = self.auth.authorize(req);
         let (result, cancelled) = {
             let mut guard = plock(&cell);
+            let ours = guard.purge.as_ref().is_some_and(|p| p.check_id == check_id);
+            if ours {
+                guard.purge = None;
+            }
+            if !answer.map_err(EngineError::AuthError)? {
+                return Err(EngineError::AuthDenied);
+            }
+            if !ours {
+                return Err(EngineError::Stale);
+            }
             let cancelled = guard.pending.take().and_then(|t| t.check_id);
             let result = self.store.purge(uid).map_err(EngineError::from);
             (result, cancelled)
@@ -571,25 +621,33 @@ impl<C: Clock, A: Authenticator> Engine<C, A> {
         }
     }
 
-    /// Invalidate any pending transaction whose Prepare came from `sender`.
+    /// Invalidate any pending transaction whose Prepare came from `sender`,
+    /// and any Purge check it has open.
     /// Called when that unique bus connection disappears (reviewer I7): the
     /// one-per-uid slot is freed at once, and a late auth success can no longer
     /// find its transaction to sign.
     pub fn invalidate_sender(&self, sender: &str) {
-        let cells: Vec<Arc<Mutex<Cell>>> = plock(&self.cells).values().cloned().collect();
-        for cell in cells {
-            let hit = {
+        let cells: Vec<(u32, Arc<Mutex<Cell>>)> = plock(&self.cells)
+            .iter()
+            .map(|(uid, cell)| (*uid, cell.clone()))
+            .collect();
+        for (uid, cell) in cells {
+            let (hit, purge) = {
                 let mut guard = plock(&cell);
-                match &guard.pending {
+                let purge = guard.purge.take_if(|p| p.sender == sender);
+                let hit = match &guard.pending {
                     Some(t) if t.sender == sender => {
-                        let uid = t.uid;
                         let check_id = guard.pending.take().and_then(|t| t.check_id);
-                        Some((uid, check_id))
+                        Some(check_id)
                     }
                     _ => None,
-                }
+                };
+                (hit, purge)
             };
-            if let Some((uid, check_id)) = hit {
+            if let Some(p) = purge {
+                self.fire_invalidate(uid, Some(p.check_id));
+            }
+            if let Some(check_id) = hit {
                 self.fire_invalidate(uid, check_id);
             }
         }

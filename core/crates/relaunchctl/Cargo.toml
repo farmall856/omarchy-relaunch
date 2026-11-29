@@ -29,10 +29,10 @@ serde_json = { workspace = true, features = ["raw_value"] }
 # build, matching relaunchd. The security core (relaunch-core) stays free of
 # this tree.
 zbus = { version = "5", default-features = false, features = ["tokio"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "time"] }
 
 [dev-dependencies]
-tokio = { version = "1", features = ["rt", "macros", "io-util", "sync", "time"] }
+tokio = { version = "1", features = ["rt", "macros", "io-util", "sync", "time", "test-util"] }
 
 [lints]
 workspace = true

@@ -111,4 +111,42 @@ for fault in no-anchor-lua anchor-lua-writable anchor-dir-writable anchor-lua-sy
   printf '    refused, HOME unchanged: %s\n' "$fault"
 done
 
+# --- the shim without its engine removes this user's part, and only then. A
+# copy with both system paths replaced: the real ones may be installed here.
+SH="$(mktemp -d)"
+HOOK='pcall(dofile, "/usr/share/omarchy-relaunch/anchor.lua")'
+shim_home() { # shim_home <hyprland.lua before wiring>: a wired HOME
+  rm -rf "$SH/h"
+  mkdir -p "$SH/h/.config/hypr" "$SH/h/dots" "$SH/h/.config/omarchy-relaunch/launchers" \
+    "$SH/h/.config/omarchy/plugins/io.github.laytonf.relaunch" "$SH/h/.local/bin"
+  printf '%b' "$1" >"$SH/before"
+  if [[ -n "$(tail -c 1 "$SH/before")" ]]; then
+    { cat "$SH/before"; printf '\n%s\n%s' '-- omarchy-relaunch' "$HOOK"; } >"$SH/h/dots/h.lua"
+  else
+    { cat "$SH/before"; printf '%s\n%s\n' '-- omarchy-relaunch' "$HOOK"; } >"$SH/h/dots/h.lua"
+  fi
+  chmod 640 "$SH/h/dots/h.lua"
+  ln -s "$SH/h/dots/h.lua" "$SH/h/.config/hypr/hyprland.lua"
+  sed -e "s#^ENGINE=.*#ENGINE=$SH/engine#" -e "s#^STATE=.*#STATE=$SH/state#" "$ROOT/relaunch" >"$SH/h/.local/bin/relaunch"
+  chmod +x "$SH/h/.local/bin/relaunch"
+}
+shim() { env -i HOME="$SH/h" PATH=/usr/bin:/bin "$SH/h/.local/bin/relaunch" "$@"; }
+for before in '-- mine\nrequire("x")\n' '-- no final newline' '-- omarchy-relaunch\n-- a lone marker\n' ''; do
+  shim_home "$before"
+  rc=0; shim list >/dev/null 2>&1 || rc=$?
+  [[ "$rc" == 127 && -d "$SH/h/.config/omarchy-relaunch" ]] || fail "only 'uninstall --yes' may remove anything"
+  [[ "$(shim uninstall --yes)" == 'Relaunch removed.' ]] || fail "the shim's teardown failed"
+  cmp -s "$SH/before" "$SH/h/dots/h.lua" || fail "the shim did not restore hyprland.lua: $(od -c "$SH/h/dots/h.lua" | head -5)"
+  [[ -L "$SH/h/.config/hypr/hyprland.lua" && "$(stat -c %a "$SH/h/dots/h.lua")" == 640 ]] || fail "the shim must keep the symlink and the mode"
+  left="$(cd "$SH/h" && find . \( -name '*relaunch*' -o -name 'h.lua.*' \))"
+  [[ -z "$left" ]] || fail "the shim left: $left"
+done
+shim_home '-- mine\n'; mkdir -p "$SH/state/$UID"
+if shim uninstall --yes >/dev/null 2>"$SH/err"; then fail "the shim must not report success with the key left"; fi
+grep -q "sudo rm -rf $SH/state/$UID" "$SH/err" || fail "the shim must say how to delete the key"
+shim_home '-- mine\n'; printf '#!/bin/sh\necho "engine $*"\n' >"$SH/engine"; chmod +x "$SH/engine"
+[[ "$(shim uninstall --yes)" == 'engine uninstall --yes' && -d "$SH/h/.config/omarchy-relaunch" ]] || fail "an installed engine must do the uninstall"
+rm -rf "$SH"
+printf '    shim: without the engine, uninstall restores hyprland.lua and removes the files of this user\n'
+
 printf 'ok %s\n' "$(basename "$0")"

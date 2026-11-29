@@ -902,6 +902,28 @@ mod tests {
     }
 
     #[test]
+    fn a_terminal_with_several_ttys_is_not_looked_inside() {
+        let w = terminal("fg-several", &["foot"], 12, &[FOOT]);
+        assert_eq!(
+            w.capture("foot", 10, false).hosted.as_deref(),
+            Some("herdr")
+        );
+        w.file("20", "bash\0");
+        w.file("20.ppid", "10\n");
+        w.file("20.tpgid", "20\n");
+        assert_eq!(w.capture("foot", 10, false).exec, "foot");
+    }
+
+    #[test]
+    fn a_command_line_that_is_not_utf8_is_neither_altered_nor_its_parents() {
+        let w = terminal("not-utf8", &["foot"], 12, &[]);
+        std::fs::write(w.0.join("cmd/30"), b"viewer\0/home/u/caf\xe9\0").unwrap();
+        w.file("30.ppid", "11\n");
+        let c = w.capture("viewer", 30, false);
+        assert_eq!((c.source, c.exec.as_str()), (None, "viewer"));
+    }
+
+    #[test]
     fn a_leader_the_kernel_hides_is_the_command_only_when_the_host_started_it() {
         let bare = |w: &World| w.capture("foot", 10, false).exec;
         let w = terminal("fg-hidden", &["/usr/bin/foot"], 12, &[FOOT]);

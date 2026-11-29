@@ -18,8 +18,8 @@ use crate::env::Env;
 use crate::index::{DesktopIndex, Launcher};
 use crate::launcher;
 use crate::propose::{
-    commit_reply, fresh_id, observe, pin, read_base, root_of, standings, Base, Observed, PinAt,
-    Standing, Unsupported,
+    commit_reply, fresh_id, observe, pin, read_base, require_current, root_of, standings, Base,
+    Observed, PinAt, Standing, Unsupported,
 };
 use crate::resolve::{capture_label, capture_resolve, display_label};
 
@@ -65,6 +65,7 @@ pub enum Target<'a> {
 /// can be pinned for it, or the result would not validate.
 pub fn import(env: &Env, target: Target<'_>) -> Result<Value, String> {
     let base = read_base(&env.config_dir)?;
+    require_current(env, &base)?;
     let windows = compositor::clients(env).unwrap_or_default();
     let index = DesktopIndex::build(&env.app_dirs, Launcher::detect(&env.path));
     let mut observed = observe(&env.proc, &index, &windows);
@@ -205,6 +206,7 @@ pub fn set_exec(env: &Env, class: &str, exec: &str) -> Result<Value, String> {
         return Err("set-exec requires a command on stdin (--exec-stdin)".into());
     }
     let base = read_base(&env.config_dir)?;
+    require_current(env, &base)?;
     let stored = base
         .entries
         .iter()
@@ -250,6 +252,7 @@ pub fn set_delays(env: &Env, pre: u32, post: u32) -> Result<Value, String> {
         ));
     }
     let base = read_base(&env.config_dir)?;
+    require_current(env, &base)?;
     let proposal = Proposal {
         pre_launch_ms: pre,
         post_launch_ms: post,
@@ -276,6 +279,7 @@ pub fn exec_text(exec: &str) -> String {
 /// A message if there is no signed entry for the class.
 pub fn drop(env: &Env, class: &str) -> Result<Value, String> {
     let base = read_base(&env.config_dir)?;
+    require_current(env, &base)?;
     if !base.entries.iter().any(|e| e.class == class) {
         return Err(format!("no relaunch entry for class: {class}"));
     }

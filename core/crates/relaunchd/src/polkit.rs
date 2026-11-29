@@ -13,8 +13,9 @@
 //! indefinitely. Each call carries a unique cancellation id; `PolkitCanceller`
 //! lets the engine fire `CancelCheckAuthorization` for a uid when its pending
 //! transaction is invalidated (Purge, disconnect, denial). The polkit dialog is
-//! NOT a trusted display surface (spec §1/D6); the panel's review is, and this
-//! message only repeats its summary.
+//! not a trusted display surface (spec §1/D6), and the panel is user-writable
+//! too. The message is computed here: a short form of the change, led by the
+//! check code the review also shows, so the two can be compared.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};

@@ -51,10 +51,17 @@ pub struct Env {
     pub anchor_lua: PathBuf,
     /// The client for the authority service (fixtures `RELAUNCH_RELAUNCHCTL`).
     pub relaunchctl: PathBuf,
+    /// relaunchd's state root, read only for the committed generation in
+    /// `<uid>/public.json`. `None` for a sandboxed config dir, whose list is
+    /// not the one relaunchd signed; a fixtures build reads only
+    /// `RELAUNCH_STATE_ROOT`.
+    pub state_root: Option<PathBuf>,
 }
 
 /// Where the system package installs Relaunch's root-owned binaries.
 pub const SYSTEM_LIB_DIR: &str = "/usr/lib/omarchy-relaunch";
+/// relaunchd's state root.
+pub const STATE_ROOT: &str = "/var/lib/omarchy-relaunch";
 /// Where the system package installs the anchor loader.
 pub const ANCHOR_LUA: &str = "/usr/share/omarchy-relaunch/anchor.lua";
 
@@ -120,7 +127,13 @@ impl Env {
                 None => PathBuf::from(path),
             }
         };
+        let state_root = match fixture(&nonempty, "RELAUNCH_STATE_ROOT") {
+            Some(dir) => Some(PathBuf::from(dir)),
+            None if cfg!(feature = "fixtures") || config_dir_named => None,
+            None => Some(PathBuf::from(STATE_ROOT)),
+        };
         Self {
+            state_root,
             config_dir,
             config_dir_named,
             proc,
