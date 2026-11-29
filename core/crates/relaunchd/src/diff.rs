@@ -191,6 +191,8 @@ enum Mark {
 struct App<'a> {
     entry: &'a Entry,
     mark: Mark,
+    /// What differs from the base, for [`Mark::Changed`].
+    changes: Vec<&'static str>,
 }
 
 fn by_workspace(mut apps: Vec<App<'_>>) -> Vec<App<'_>> {
@@ -202,6 +204,40 @@ fn by_workspace(mut apps: Vec<App<'_>>) -> Vec<App<'_>> {
         ))
     });
     apps
+}
+
+/// What changed between two versions of a pin, in a word or two each. Never a
+/// value: commands and folders are only in the diff.
+fn changes(old: &Entry, new: &Entry) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if old.exec != new.exec {
+        out.push("command");
+    }
+    if old.cwd != new.cwd {
+        out.push("folder");
+    }
+    if old.workspace != new.workspace {
+        out.push("workspace");
+    }
+    if old.float != new.float {
+        out.push(match new.float {
+            Some(true) => "now floating",
+            Some(false) => "now tiled",
+            None => "floating or tiled not set",
+        });
+    }
+    if old.label != new.label {
+        out.push("name");
+    }
+    if old.window_class != new.window_class {
+        out.push("window class");
+    }
+    // The launcher file follows the fields above; alone, or with where the
+    // command came from, it is for the diff to show.
+    if out.is_empty() {
+        out.push("see Details");
+    }
+    out
 }
 
 /// The apps the proposal opens at login, and those the base opened that it no
@@ -219,7 +255,15 @@ fn apps<'a>(
                 Some(b) if b.enabled => Mark::Changed,
                 _ => Mark::New,
             };
-            App { entry: e, mark }
+            let changes = match old.get(e.class.as_str()) {
+                Some(b) if mark == Mark::Changed => changes(b, e),
+                _ => Vec::new(),
+            };
+            App {
+                entry: e,
+                mark,
+                changes,
+            }
         })
         .collect();
     let stops = old
@@ -228,6 +272,7 @@ fn apps<'a>(
         .map(|e| App {
             entry: e,
             mark: Mark::Same,
+            changes: Vec::new(),
         })
         .collect();
     (by_workspace(opens), by_workspace(stops))
@@ -239,9 +284,9 @@ type Delays = ((u32, u32), (u32, u32));
 fn summary(opens: &[App<'_>], stops: &[App<'_>], delays: Option<Delays>) -> Vec<String> {
     let row = |a: &App<'_>| {
         let mark = match a.mark {
-            Mark::Same => "",
-            Mark::New => " (new)",
-            Mark::Changed => " (changed)",
+            Mark::Same => String::new(),
+            Mark::New => " (new)".to_owned(),
+            Mark::Changed => format!(" (changed: {})", a.changes.join(", ")),
         };
         format!(
             "  {} \u{2014} workspace {}{mark}",

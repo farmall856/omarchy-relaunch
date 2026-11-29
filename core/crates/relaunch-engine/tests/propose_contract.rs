@@ -218,8 +218,8 @@ fn a_replace_names_every_pin_it_would_drop() {
     assert!(proposal.entries.iter().all(|e| e.window_class != "Gone"));
 }
 
-/// "Add open windows" merges: every pin of the base is kept, the open
-/// windows are added or refreshed, and nothing is dropped.
+/// "Add windows not in Relaunch" merges: every pin of the base is kept, the open
+/// windows no pin has are added, and every pin is kept exactly as it is.
 #[test]
 fn a_merge_keeps_every_pin_and_drops_nothing() {
     let w = world("merge");
@@ -236,20 +236,20 @@ fn a_merge_keeps_every_pin_and_drops_nothing() {
     let proposal: Proposal = serde_json::from_str(body["proposalJson"].as_str().unwrap()).unwrap();
     let base: relaunch_core::ConfigFile = serde_json::from_str(&w.base_doc()).unwrap();
     for pin in &base.signed.entries {
-        assert!(
-            proposal.entries.iter().any(|e| e.class == pin.class),
-            "{} kept",
+        assert_eq!(
+            proposal.entries.iter().find(|e| e.class == pin.class),
+            Some(pin),
+            "{} is kept exactly as it is",
             pin.window_class
         );
     }
-    let gone = proposal
-        .entries
-        .iter()
-        .find(|e| e.window_class == "Gone")
-        .unwrap();
+    assert!(
+        proposal.entries.len() > base.signed.entries.len(),
+        "and the windows no pin has are added"
+    );
     assert_eq!(
-        gone, &base.signed.entries[0],
-        "a pin whose window is not open is kept unchanged"
+        (proposal.pre_launch_ms, proposal.post_launch_ms),
+        (base.signed.pre_launch_ms, base.signed.post_launch_ms)
     );
     let classes: BTreeSet<&str> = proposal
         .entries
@@ -257,16 +257,13 @@ fn a_merge_keeps_every_pin_and_drops_nothing() {
         .map(|e| e.window_class.as_str())
         .collect();
     for open in ["MyApp", "Off", "Typed", "__proto__", "constructor", "foot"] {
-        assert!(classes.contains(open), "{open} added or refreshed");
+        assert!(classes.contains(open), "{open} kept or added");
     }
     let off = proposal
         .entries
         .iter()
         .find(|e| e.window_class == "Off")
         .unwrap();
-    assert!(
-        off.enabled,
-        "an open window's pin is refreshed like a capture"
-    );
+    assert!(!off.enabled, "a pin turned off stays off, its window open");
     SignedConfig::from_proposal(1000, "u", 2, proposal).unwrap();
 }

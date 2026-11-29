@@ -72,3 +72,7 @@
   file contributes no `Exec`, `Name` or `StartupWMClass`. For a web app that
   is worse than losing the file: it still claims its desktop id and registers
   no launcher, masking a valid lower-priority one.
+- **"Add windows not in Relaunch" only adds.** A window that has a pin by
+  `propose::standings` adds nothing, and that pin is kept exactly as it is,
+  even if its window has changed or it is disabled. Updating pins is "Capture
+  open windows". The user decided this (`docs/decisions.md`).

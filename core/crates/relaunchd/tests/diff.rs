@@ -224,7 +224,7 @@ fn the_summary_names_every_app_that_will_open_by_label_and_workspace() {
         "Check code: deadbeef. The system dialog must show the same code.\n\
          Relaunch will open these 3 apps at login:\n\
          \x20 chat.example \u{2014} workspace 1 (new)\n\
-         \x20 Proton Pass \u{2014} workspace 4 (changed)\n\
+         \x20 Proton Pass \u{2014} workspace 4 (changed: command)\n\
          \x20 Google Maps \u{2014} workspace 8\n\
          It will no longer open:\n\
          \x20 Old App \u{2014} workspace 2\n\
@@ -332,4 +332,35 @@ fn the_longest_prompt_fits_and_keeps_its_counts() {
 
     let d = compute(&cfg(vec![]), &cfg(vec![app("x", "<b>a&b", 1)]), "c").unwrap();
     assert!(!d.prompt.contains(['<', '&']), "{}", d.prompt);
+}
+
+#[test]
+fn the_summary_says_what_changed_and_shows_no_values() {
+    let old = app("x", "App", 1);
+    let says = |edit: &dyn Fn(&mut Entry)| {
+        let mut new = old.clone();
+        edit(&mut new);
+        let d = compute(&cfg(vec![old.clone()]), &cfg(vec![new]), "c").unwrap();
+        let row = d.summary.lines().last().unwrap().to_owned();
+        assert!(!row.contains("secret"), "{row}");
+        row.split_once("(changed: ").unwrap().1.to_owned()
+    };
+    assert_eq!(says(&|e| e.exec = "secret".into()), "command)");
+    assert_eq!(says(&|e| e.cwd = Some("/secret".into())), "folder)");
+    assert_eq!(says(&|e| e.workspace = 2), "workspace)");
+    assert_eq!(says(&|e| e.float = Some(true)), "now floating)");
+    assert_eq!(says(&|e| e.float = Some(false)), "now tiled)");
+    assert_eq!(says(&|e| e.label = "Other".into()), "name)");
+    assert_eq!(says(&|e| e.window_class = "other".into()), "window class)");
+    assert_eq!(
+        says(&|e| e.launcher.sha256 = "cd".repeat(32)),
+        "see Details)"
+    );
+    assert_eq!(
+        says(&|e| {
+            e.float = Some(true);
+            e.cwd = Some("/secret".into());
+        }),
+        "folder, now floating)"
+    );
 }

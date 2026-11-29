@@ -17,6 +17,8 @@ Recorded as the user's, and kept with their subject:
   `docs/design/signing.md`.
 - A removal always goes through, and a change pending elsewhere goes stale
   (2026-11-29): `docs/design/signing.md`.
+- "Add windows not in Relaunch" adds only new apps, because "Capture open windows"
+  already exists for updating them (2026-11-29): `docs/design/capture.md`.
 - The approval dialog shows a summary and a check code (2026-11-29):
   `docs/design/signing.md`.
 - Removal takes the user's part first, the shim can do it without the engine,

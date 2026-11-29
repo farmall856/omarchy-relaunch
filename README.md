@@ -138,11 +138,13 @@ the same login line. Install the boot tools first with
    - **Capture open windows**: replaces the boot list with the apps open now.
      If that would remove pinned apps that aren't open, the panel asks first
      (**Replace** / **Keep them**).
-   - **Add open windows**: adds the apps open now and keeps every other pin.
-     Use it when only some of your apps are running.
+   - **Add windows not in Relaunch**: adds open apps that aren't in the boot list yet, and
+     changes nothing already in it. To update an app that is, use **Capture
+     open windows**, which replaces the whole list.
 4. The **Authorize launch changes** card shows what will open at login
    ("Relaunch will open these N apps at login:", each with its workspace,
-   marked *(new)* or *(changed)*), with the exact change under **Details**.
+   marked *(new)*, or *(changed: …)* with what changed, such as *folder* or
+   *now floating*), with the exact change under **Details**.
    Click **Authorize** and confirm the system prompt, or **Cancel**.
 
 The panel is titled **relaunch**, with a **?** icon on the same line that

@@ -424,7 +424,7 @@ test("a capture that drops nothing, and a merge, go straight to review", () => {
   const m = harness()
   assert.equal(m.t.startMerge(), true)
   assert.deepEqual(m.log[0], ["spawnPropose", 1, ["propose", "--merge", "--json"], ""])
-  assert.equal(m.s.what, "Add open windows")
+  assert.equal(m.s.what, "Add windows not in Relaunch")
 })
 
 test("closing the panel while the drop question is open ends it and frees the panel", () => {

@@ -1201,17 +1201,17 @@ Panel {
             width: parent.width
             spacing: content.spacing
             // The two captures. Both read the open windows and are reviewed and
-            // authorized; they differ in what happens to a pin whose app is not
-            // open now. "Capture" replaces the boot list (and asks before it
-            // drops anything); "Add" merges into it and drops nothing.
+            // authorized. "Capture" replaces the boot list (and asks before it
+            // drops anything); "Add" only adds windows no pin has, and changes
+            // and drops nothing.
             CaptureButton {
               label: "Capture open windows"
               subline: "Replaces the boot list with the apps open now."
               onActivated: root.txn.startSave()
             }
             CaptureButton {
-              label: "Add open windows"
-              subline: "Adds the apps open now. Keeps every other pin."
+              label: "Add windows not in Relaunch"
+              subline: "Adds the open windows listed below as not in Relaunch. Changes nothing else."
               onActivated: root.txn.startMerge()
             }
 
@@ -1243,7 +1243,7 @@ Panel {
                     var names = root.confirmDrop.map(function(d) { return d.label + " (workspace " + d.workspace + ")" })
                     return "This will remove " + n + " pinned app" + (n === 1 ? "" : "s")
                       + " that " + (n === 1 ? "isn't" : "aren't") + " open: " + names.join(", ")
-                      + ". Replace anyway? To keep them, use Add open windows instead."
+                      + ". Replace anyway? To keep them, use Add windows not in Relaunch instead."
                   }
                 }
                 Row {

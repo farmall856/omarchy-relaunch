@@ -165,7 +165,7 @@ pub enum SaveMode {
     /// windows; a pin whose app is not open is dropped (and named, so the
     /// panel can ask first).
     Replace,
-    /// "Add open windows": the open windows are added or refreshed and every
+    /// "Add windows not in Relaunch": the open windows no pin has are added, and every
     /// other pin is kept.
     Merge,
 }
@@ -183,7 +183,7 @@ pub enum SaveMode {
 pub fn run(env: &Env, mode: SaveMode) -> Result<Value, String> {
     let base = read_base(&env.config_dir)?;
     // Capture rebuilds the list from the open windows, so it is the way out
-    // of an out-of-date list; Add open windows keeps the base's pins.
+    // of an out-of-date list; Add windows not in Relaunch keeps the base's pins.
     if mode == SaveMode::Merge {
         require_current(env, &base)?;
     }
@@ -269,8 +269,9 @@ pub fn commit_reply(base: &Base, proposal: &Proposal) -> Result<Map<String, Valu
     Ok(m)
 }
 
-/// `captured` laid over the base: each captured pin takes its id's place, and
-/// every other pin of the base is kept as it is.
+/// The base with each captured pin it does not have. Every pin of the base is
+/// kept exactly as it is, a disabled one or one whose window has changed
+/// included, and so are the delays.
 #[must_use]
 pub fn merge(base: &Base, captured: Proposal) -> Proposal {
     let mut by_id: BTreeMap<String, Entry> = base
@@ -279,11 +280,12 @@ pub fn merge(base: &Base, captured: Proposal) -> Proposal {
         .map(|e| (e.class.clone(), e.clone()))
         .collect();
     for e in captured.entries {
-        by_id.insert(e.class.clone(), e);
+        by_id.entry(e.class.clone()).or_insert(e);
     }
     Proposal {
+        pre_launch_ms: base.pre_launch_ms,
+        post_launch_ms: base.post_launch_ms,
         entries: by_id.into_values().collect(),
-        ..captured
     }
 }
 
@@ -998,7 +1000,7 @@ mod tests {
         let merged_in = merge(&base(stored), b.proposal);
         assert!(
             merged_in.entries.iter().any(|e| e.class == typed_id),
-            "Add open windows keeps it"
+            "Add windows not in Relaunch keeps it"
         );
     }
 

@@ -219,13 +219,13 @@ function create(fx) {
       render()
     },
 
-    // "Add open windows": the open windows added to the boot list, every
-    // other pin kept.
+    // "Add windows not in Relaunch": the open windows no pin has are added, and every pin
+    // is kept as it is.
     startMerge: function () {
       return this.start(["propose", "--merge", "--json"], "", "Capturing windows…", "Added and authorized.",
-        "Approve only if you just clicked Add open windows.", {
-          what: "Add open windows",
-          nothingText: "nothing to add. Every open window is already in the boot list."
+        "Approve only if you just clicked Add windows not in Relaunch.", {
+          what: "Add windows not in Relaunch",
+          nothingText: "nothing to add. Every open window that can be added is already in the boot list."
         })
     },
 
