@@ -363,4 +363,51 @@ fn the_summary_says_what_changed_and_shows_no_values() {
         }),
         "folder, now floating)"
     );
+    let mut placed = old.clone();
+    placed.float = Some(true);
+    let d = compute(&cfg(vec![placed]), &cfg(vec![old.clone()]), "c").unwrap();
+    assert!(
+        d.summary.ends_with("(changed: floating or tiled not set)"),
+        "{}",
+        d.summary
+    );
+}
+
+#[test]
+fn the_summary_lists_a_change_to_an_app_that_does_not_open() {
+    let off = |class: &str, label: &str, ws: u32| Entry {
+        enabled: false,
+        ..app(class, label, ws)
+    };
+    let mut edited = off("edited", "Edited", 2);
+    edited.exec = "secret".into();
+    let mut stopped = off("stopped", "Stopped", 5);
+    stopped.cwd = Some("/secret".into());
+    let base = cfg(vec![
+        app("on", "On", 1),
+        off("edited", "Edited", 2),
+        off("gone", "Gone", 3),
+        off("same", "Same", 4),
+        app("stopped", "Stopped", 5),
+    ]);
+    let prop = cfg(vec![
+        app("on", "On", 1),
+        edited,
+        off("same", "Same", 4),
+        stopped,
+        off("added", "A\nB", 6),
+    ]);
+    let d = compute(&base, &prop, "c").unwrap();
+    assert_eq!(
+        d.summary,
+        "Check code: c. The system dialog must show the same code.\n\
+         Relaunch will open this app at login:\n\
+         \x20 On \u{2014} workspace 1\n\
+         It will no longer open:\n\
+         \x20 Stopped \u{2014} workspace 5 (changed: folder)\n\
+         Also changed, but not opened at login:\n\
+         \x20 Edited \u{2014} workspace 2 (changed: command)\n\
+         \x20 Gone \u{2014} workspace 3 (removed)\n\
+         \x20 A\\x0aB \u{2014} workspace 6 (new)"
+    );
 }

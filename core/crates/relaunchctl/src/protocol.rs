@@ -138,6 +138,12 @@ pub enum Event {
     /// The proposal's diff against the signed base was empty: nothing to
     /// authorize, no transaction minted (§3 step 2). Not a failure.
     Nothing,
+    /// The credential check was not approved, so nothing was changed. Not a
+    /// failure: cancelling the system dialog is how the user stops a change.
+    Denied {
+        /// What to tell the user.
+        message: String,
+    },
     /// Any failure. `message` is safe to show; it never contains a code or id.
     Error {
         /// A human-readable reason.

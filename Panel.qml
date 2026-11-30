@@ -1216,7 +1216,7 @@ Panel {
             }
             CaptureButton {
               label: "Add windows not in Relaunch"
-              subline: "Adds open apps not listed. Changes nothing else."
+              subline: "Keeps every app already in the list as it is."
               onActivated: root.txn.startMerge()
             }
 
@@ -1294,7 +1294,7 @@ Panel {
 
               BorderLegend {
                 id: errLegend
-                title: noticeGroup.isError ? "ERROR" : "NOTHING CHANGED"
+                title: noticeGroup.isError ? "ERROR" : "NOTE"
                 tint: noticeGroup.isError ? Commons.Color.urgent : root.ink
               }
 

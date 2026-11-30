@@ -218,8 +218,8 @@ fn a_replace_names_every_pin_it_would_drop() {
     assert!(proposal.entries.iter().all(|e| e.window_class != "Gone"));
 }
 
-/// "Add windows not in Relaunch" merges: every pin of the base is kept, the open
-/// windows no pin has are added, and every pin is kept exactly as it is.
+/// "Add windows not in Relaunch" merges: the open windows no pin has are
+/// added, and every pin of the base is kept exactly as it is.
 #[test]
 fn a_merge_keeps_every_pin_and_drops_nothing() {
     let w = world("merge");

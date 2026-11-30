@@ -52,7 +52,7 @@ function create(fx) {
     okText: "",
     what: "", // the action, as the user would name it ("Change the launch command for X")
     nothingText: "", // what to say when the change turns out to change nothing
-    outcome: "", // "committed" | "nothing" | "error" | "cancelled", once resolved
+    outcome: "", // "committed" | "nothing" | "error" | "denied" | "cancelled", once resolved
     // A result the user must see and act on, named for its action: shown
     // until the next action. Every outcome but a commit or a cancel leaves one.
     notice: "",
@@ -82,6 +82,9 @@ function create(fx) {
     if (s.outcome === "error") {
       s.notice = (s.what ? s.what + " failed: " : "") + text
       s.noticeIsError = true
+    } else if (s.outcome === "denied") {
+      s.notice = (s.what ? s.what + ": " : "") + text
+      s.noticeIsError = false
     } else if (s.outcome === "nothing") {
       s.notice = (s.what ? s.what + ": " : "") + (s.nothingText || text) +
         (s.mergedText ? " " + s.mergedText : "")
@@ -304,7 +307,7 @@ function create(fx) {
         // Only an expanding change is reviewed; a reduce is never authorized.
         if (s.mode !== "commit" || s.review !== null) return
         s.review = { summary: String(ev.summary || ""), diff: String(ev.diff || "") }
-        s.status = "Review the apps below, then Authorize."
+        s.status = "Review the apps below, then Authorize. To cancel after that, press Escape in the system dialog."
         s.statusIsError = false
       } else if (ev.event === "committed") {
         var config = String(ev.config || "")
@@ -332,9 +335,11 @@ function create(fx) {
         }
       } else if (ev.event === "nothing") {
         resolve("Nothing to authorize — the list already matches.", false, "nothing")
-      } else if (ev.event === "error" && s.cancelAsked) {
+      } else if ((ev.event === "error" || ev.event === "denied") && s.cancelAsked) {
         // Nothing was signed: the cancel the user asked for is what happened.
         resolve("Cancelled.", false, "cancelled")
+      } else if (ev.event === "denied") {
+        resolve(String(ev.message || "It was not approved, so nothing was changed."), false, "denied")
       } else if (ev.event === "error") {
         resolve(String(ev.message || "Authorization failed."), true)
       } else {

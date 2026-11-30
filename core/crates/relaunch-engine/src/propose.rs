@@ -166,7 +166,7 @@ pub enum SaveMode {
     /// panel can ask first).
     Replace,
     /// "Add windows not in Relaunch": the open windows no pin has are added, and every
-    /// other pin is kept.
+    /// pin is kept as it is.
     Merge,
 }
 
@@ -766,6 +766,26 @@ mod tests {
         let first = go(&base(vec![]), layout());
         let again = go(&base(first.proposal.entries.clone()), layout());
         assert_eq!(again.proposal, first.proposal);
+    }
+
+    #[test]
+    fn a_merge_leaves_alone_the_only_pin_at_a_place_whatever_its_window_runs() {
+        let b = base(
+            go(
+                &base(vec![]),
+                vec![seen("foot", 3, None, host("foot", "htop"))],
+            )
+            .proposal
+            .entries,
+        );
+        let open = vec![
+            seen("foot", 3, None, host("foot", "btop")),
+            seen("foot", 4, None, host("foot", "btop")),
+        ];
+        let merged = merge(&b, go(&b, open).proposal);
+        assert_eq!(merged.entries.len(), 2);
+        assert!(merged.entries.contains(&b.entries[0]));
+        assert!(merged.entries.iter().any(|e| e.workspace == 4));
     }
 
     #[test]

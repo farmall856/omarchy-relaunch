@@ -48,17 +48,30 @@ pub enum Outcome {
     Nothing,
     /// The panel withdrew (cancel, EOF, oversize/malformed frame). Nothing emitted.
     Cancelled,
+    /// The credential check was not approved, already emitted as a `denied`
+    /// event.
+    Denied,
     /// An error, already emitted as an `error` event.
     Failed(String),
 }
 
 impl Outcome {
-    /// The process exit status: 1 for `Failed`, else 0.
+    /// The process exit status: 1 for `Failed` and `Denied`, else 0.
     #[must_use]
     pub fn exit_code(&self) -> i32 {
         match self {
-            Outcome::Failed(_) => 1,
+            Outcome::Failed(_) | Outcome::Denied => 1,
             _ => 0,
+        }
+    }
+
+    /// The line for stderr, if it did not succeed.
+    #[must_use]
+    pub fn diagnostic(&self) -> Option<&str> {
+        match self {
+            Outcome::Failed(e) => Some(e),
+            Outcome::Denied => Some(DENIED),
+            _ => None,
         }
     }
 }
@@ -75,9 +88,12 @@ const BUSY: &str =
 /// at once), or the lease ran out.
 const STALE: &str = "Nothing was saved: your boot list changed while this was waiting, or the approval took too long. Try again.";
 
-/// relaunchd's `EngineError::AuthDenied`: the dialog was cancelled, or the
-/// credential was wrong.
+/// relaunchd's `EngineError::AuthDenied`: the dialog was cancelled, the
+/// credential was wrong, or polkit could not or would not ask.
 const DENIED: &str = "It was not approved, so nothing was changed.";
+
+/// relaunchd's own time limit on the dialog ran out.
+const TIMED_OUT: &str = "The approval took too long, so nothing was changed. Try again.";
 
 /// Whether relaunchd refused because a transaction is open (its
 /// `EngineError::Busy`, which ends the D-Bus error's text).
@@ -104,6 +120,19 @@ async fn fail<W: AsyncWrite + Unpin>(out: &mut W, message: String) -> Outcome {
     )
     .await;
     Outcome::Failed(message)
+}
+
+/// Report why relaunchd refused a request that asks for a credential.
+pub async fn refused<W: AsyncWrite + Unpin>(out: &mut W, what: &str, error: &str) -> Outcome {
+    if error.ends_with("AuthDenied") {
+        let message = DENIED.to_owned();
+        emit(out, &Event::Denied { message }).await;
+        return Outcome::Denied;
+    }
+    if error.ends_with("AuthError(\"authorization timed out\")") {
+        return fail(out, TIMED_OUT.to_owned()).await;
+    }
+    fail(out, format!("{what} failed: {error}")).await
 }
 
 fn committed_config(signed: Vec<u8>) -> Result<String, String> {
@@ -188,8 +217,7 @@ where
             Outcome::Committed
         }
         Err(e) if e.ends_with("Stale") => fail(out, STALE.to_owned()).await,
-        Err(e) if e.ends_with("AuthDenied") => fail(out, DENIED.to_owned()).await,
-        Err(e) => fail(out, format!("authorize failed: {e}")).await,
+        Err(e) => refused(out, "authorize", &e).await,
     }
 }
 
@@ -506,7 +534,7 @@ mod tests {
             _p: Vec<u8>,
         ) -> impl Future<Output = Result<(Vec<u8>, String, String, String), String>> {
             let e = self.0.unwrap_or_default();
-            std::future::ready(if e.ends_with("Stale") || e.ends_with("AuthDenied") {
+            std::future::ready(if e.ends_with("Stale") || e.contains("Auth") {
                 Ok((vec![1; 16], String::new(), String::new(), String::new()))
             } else {
                 Err(e.to_owned())
@@ -540,19 +568,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn busy_stale_and_denied_are_reported_in_plain_words() {
-        for (error, plain) in [
-            ("org.freedesktop.DBus.Error.Failed: Busy", BUSY),
-            ("org.freedesktop.DBus.Error.Failed: Stale", STALE),
-            ("org.freedesktop.DBus.Error.Failed: AuthDenied", DENIED),
+    async fn refusals_are_reported_in_plain_words() {
+        let failed = |plain: &str| Outcome::Failed(plain.to_owned());
+        for (error, plain, event, outcome) in [
+            (
+                "org.freedesktop.DBus.Error.Failed: Busy",
+                BUSY,
+                "error",
+                failed(BUSY),
+            ),
+            (
+                "org.freedesktop.DBus.Error.Failed: Stale",
+                STALE,
+                "error",
+                failed(STALE),
+            ),
+            (
+                "org.freedesktop.DBus.Error.Failed: AuthError(\"authorization timed out\")",
+                TIMED_OUT,
+                "error",
+                failed(TIMED_OUT),
+            ),
+            (
+                "org.freedesktop.DBus.Error.Failed: AuthDenied",
+                DENIED,
+                "denied",
+                Outcome::Denied,
+            ),
         ] {
             let frames = format!("{PREPARE}{{\"decision\":\"authorize\"}}\n");
             let mut input = frames.as_bytes();
             let mut out = Vec::new();
             let o = run_commit(&mut input, &mut out, || async { Ok(Reducer(Some(error))) }).await;
-            assert_eq!(o, Outcome::Failed(plain.to_owned()));
+            assert_eq!(o, outcome);
+            assert_eq!((o.exit_code(), o.diagnostic()), (1, Some(plain)));
             let out = String::from_utf8(out).unwrap();
-            assert!(out.contains(plain) && !out.contains("DBus"), "{out}");
+            let last: serde_json::Value =
+                serde_json::from_str(out.lines().last().unwrap()).unwrap();
+            assert_eq!(
+                last,
+                serde_json::json!({ "event": event, "message": plain })
+            );
+            assert!(!out.contains("DBus"), "{out}");
         }
         let (o, _) = reduce_on(Reducer(Some("x: NotEnrolled"))).await;
         assert!(matches!(o, Outcome::Failed(m) if m.contains("NotEnrolled")));

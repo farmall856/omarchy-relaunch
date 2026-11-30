@@ -179,12 +179,13 @@ fn name(e: &Entry) -> &str {
     }
 }
 
-/// How an app that will open compares with the base.
+/// How an app compares with the base.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mark {
     Same,
     New,
     Changed,
+    Removed,
 }
 
 /// One app in the summary, in panel order (workspace, then name).
@@ -240,12 +241,27 @@ fn changes(old: &Entry, new: &Entry) -> Vec<&'static str> {
     out
 }
 
-/// The apps the proposal opens at login, and those the base opened that it no
-/// longer does.
+/// `entry`, marked with what differs between `old` and `new` besides whether
+/// the app opens.
+fn compared<'a>(entry: &'a Entry, old: &Entry, new: &Entry) -> App<'a> {
+    let same = Entry {
+        enabled: old.enabled,
+        ..new.clone()
+    } == *old;
+    App {
+        entry,
+        mark: if same { Mark::Same } else { Mark::Changed },
+        changes: if same { Vec::new() } else { changes(old, new) },
+    }
+}
+
+/// The apps the proposal opens at login, those the base opened that it no
+/// longer does, and the changed ones that open in neither. Every changed entry
+/// is in one of them.
 fn apps<'a>(
     old: &BTreeMap<&str, &'a Entry>,
     new: &BTreeMap<&str, &'a Entry>,
-) -> (Vec<App<'a>>, Vec<App<'a>>) {
+) -> (Vec<App<'a>>, Vec<App<'a>>, Vec<App<'a>>) {
     let opens = new
         .values()
         .filter(|e| e.enabled)
@@ -269,24 +285,52 @@ fn apps<'a>(
     let stops = old
         .values()
         .filter(|e| e.enabled && !new.get(e.class.as_str()).is_some_and(|n| n.enabled))
-        .map(|e| App {
-            entry: e,
-            mark: Mark::Same,
-            changes: Vec::new(),
+        .map(|e| match new.get(e.class.as_str()) {
+            Some(n) => compared(e, e, n),
+            None => App {
+                entry: e,
+                mark: Mark::Same,
+                changes: Vec::new(),
+            },
         })
         .collect();
-    (by_workspace(opens), by_workspace(stops))
+    let marked = |entry, mark| App {
+        entry,
+        mark,
+        changes: Vec::new(),
+    };
+    let mut off: Vec<App<'a>> = new
+        .values()
+        .filter(|e| !e.enabled)
+        .filter_map(|e| match old.get(e.class.as_str()) {
+            None => Some(marked(*e, Mark::New)),
+            Some(b) if b.enabled => None,
+            Some(b) => Some(compared(e, b, e)).filter(|a| a.mark != Mark::Same),
+        })
+        .collect();
+    off.extend(
+        old.values()
+            .filter(|e| !e.enabled && !new.contains_key(e.class.as_str()))
+            .map(|e| marked(*e, Mark::Removed)),
+    );
+    (by_workspace(opens), by_workspace(stops), by_workspace(off))
 }
 
 /// The launch delays, before and after: `(pre, post)` in milliseconds.
 type Delays = ((u32, u32), (u32, u32));
 
-fn summary(opens: &[App<'_>], stops: &[App<'_>], delays: Option<Delays>) -> Vec<String> {
+fn summary(
+    opens: &[App<'_>],
+    stops: &[App<'_>],
+    off: &[App<'_>],
+    delays: Option<Delays>,
+) -> Vec<String> {
     let row = |a: &App<'_>| {
         let mark = match a.mark {
             Mark::Same => String::new(),
             Mark::New => " (new)".to_owned(),
             Mark::Changed => format!(" (changed: {})", a.changes.join(", ")),
+            Mark::Removed => " (removed)".to_owned(),
         };
         format!(
             "  {} \u{2014} workspace {}{mark}",
@@ -312,6 +356,10 @@ fn summary(opens: &[App<'_>], stops: &[App<'_>], delays: Option<Delays>) -> Vec<
     if !stops.is_empty() {
         lines.push("It will no longer open:".to_string());
         lines.extend(stops.iter().map(row));
+    }
+    if !off.is_empty() {
+        lines.push("Also changed, but not opened at login:".to_string());
+        lines.extend(off.iter().map(row));
     }
     if let Some(((was_pre, was_post), (pre, post))) = delays {
         lines.push(format!(
@@ -382,13 +430,14 @@ pub fn compute(
     if changed > MAX_CHANGED {
         return Err(DiffError::TooManyChanges(changed));
     }
-    let (opens, stops) = apps(&old, &new);
+    let (opens, stops, off) = apps(&old, &new);
     let mut summary_lines = vec![format!(
         "Check code: {code}. The system dialog must show the same code."
     )];
     summary_lines.extend(summary(
         &opens,
         &stops,
+        &off,
         delays_changed.then_some((was, now)),
     ));
     for l in lines.iter().chain(&summary_lines) {

@@ -109,6 +109,31 @@ test("a cancel after Authorize that relaunchd did not sign ends as cancelled", (
   assert.equal(h.s.status, "Cancelled.")
 })
 
+test("a denial in the system dialog is not a failure, whether or not the panel asked to cancel", () => {
+  const denied = line({ event: "denied", message: "It was not approved, so nothing was changed." })
+  const h = harness()
+  const a = toReview(h)
+  assert.match(h.s.status, /press Escape in the system dialog/, "said before the dialog covers the panel")
+  h.t.authorize()
+  h.t.commitLine(a, denied)
+  assert.equal(h.s.outcome, "denied")
+  assert.equal(h.s.statusIsError, false)
+  assert.equal(h.s.noticeIsError, false)
+  assert.equal(h.s.notice, "Capture open windows: It was not approved, so nothing was changed.")
+  assert.equal(h.count("install"), 0)
+  h.t.commitEnded(a, { started: true, stderr: "relaunchctl: It was not approved" })
+  assert.equal(h.s.outcome, "denied")
+  assert.equal(h.s.committing, false)
+
+  const c = harness()
+  const b = toReview(c)
+  c.t.authorize()
+  c.t.cancel()
+  c.t.commitLine(b, denied)
+  assert.equal(c.s.outcome, "cancelled")
+  assert.equal(c.s.notice, "")
+})
+
 test("cancel clears the review; a late prepared after cancel is ignored", () => {
   const h = harness()
   const a = toReview(h)

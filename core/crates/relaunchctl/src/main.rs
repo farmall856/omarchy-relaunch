@@ -24,7 +24,7 @@ use relaunch_sys::diag;
 use tokio::io::{AsyncWriteExt, BufReader};
 
 use relaunchctl::bus::Session;
-use relaunchctl::driver::{run_commit, run_reduce, Outcome};
+use relaunchctl::driver::{refused, run_commit, run_reduce, Outcome};
 use relaunchctl::protocol::Event;
 
 async fn connect() -> Result<Session, String> {
@@ -52,7 +52,7 @@ async fn run_purge() -> Outcome {
             .await;
             Outcome::Committed
         }
-        Err(e) => failed(format!("purge failed: {e}")).await,
+        Err(e) => refused(&mut tokio::io::stdout(), "purge", &e.to_string()).await,
     }
 }
 
@@ -95,7 +95,7 @@ async fn main() {
             std::process::exit(2);
         }
     };
-    if let Outcome::Failed(e) = &outcome {
+    if let Some(e) = outcome.diagnostic() {
         // The event stream already carried the error to the panel; this is a
         // stderr breadcrumb (never a code or id).
         diag!("relaunchctl: {e}");
