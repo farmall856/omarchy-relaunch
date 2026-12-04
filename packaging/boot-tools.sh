@@ -16,8 +16,8 @@
 # asset or moving a tag changes nothing: only what this checkout pins installs.
 # Any other architecture, --source, or a pin with no release package: the
 # package is built here from packaging/arch/PKGBUILD, whose source is the
-# pinned commit. Either way pacman asks for the password; this script never
-# elevates anything else. The package to install (the release package, or the
+# pinned commit (makepkg uses sudo pacman for the build's dependencies). The
+# install is one sudo. The package to install (the release package, or the
 # one just built, hashed as soon as makepkg finishes) is checked again as root,
 # on a root-only copy, and pacman installs that copy. A source build itself runs
 # as the user, so what the user's processes do during it is not checked.
@@ -123,7 +123,7 @@ from_release() {
 ROOT_STEP='set -euo pipefail
 name="$1" size="$2" sum="$3"
 shift 3
-[[ "$name" =~ ^omarchy-relaunch-[0-9][0-9.]*-[1-9][0-9]*-[a-z0-9_]+\.pkg\.tar\.zst$ && "$size" =~ ^[1-9][0-9]{0,9}$ && "$sum" =~ ^[0-9a-f]{64}$ ]] \
+[[ "$name" =~ ^omarchy-relaunch-[0-9][0-9.]*-[1-9][0-9]*-(x86_64|aarch64)\.pkg\.tar\.zst$ && "$size" =~ ^[1-9][0-9]{0,9}$ && "$sum" =~ ^[0-9a-f]{64}$ ]] \
   || { echo "boot-tools: the pin values are not valid: nothing was installed" >&2; exit 1; }
 { : </dev/tty; } 2>/dev/null \
   || { echo "boot-tools: pacman needs a terminal to ask its questions: nothing was installed" >&2; exit 1; }
@@ -152,7 +152,8 @@ root_install() {
     "$name" "$size" "$sum" "$@" <"$f"
 }
 
-# from_source <makepkg flags…>: build the pinned commit here, then install.
+# from_source <pacman -U flags…>: build the pinned commit here, then install it
+# through the root step.
 from_source() {
   pkgbuild_matches || die "$PIN_ERR"
   if ! command -v makepkg >/dev/null 2>&1 || ! command -v fakeroot >/dev/null 2>&1; then

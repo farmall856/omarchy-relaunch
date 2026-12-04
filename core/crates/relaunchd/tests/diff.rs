@@ -484,3 +484,60 @@ fn names_are_cut_before_programs() {
         "{p}"
     );
 }
+
+#[test]
+fn no_program_word_is_hidden_by_its_characters() {
+    let one = |exec: &str| {
+        let e = Entry {
+            exec: exec.into(),
+            ..app("relauncher-a", "A", 1)
+        };
+        compute(&cfg(vec![]), &cfg(vec![e]), "c").unwrap().prompt
+    };
+    let p = one(&"\u{4e00}".repeat(5));
+    assert!(
+        p.ends_with("(command: \"\\u{4e00}\\u{4e00}\\u{4e00}...\")"),
+        "{p}"
+    );
+    let p = one(&"$".repeat(9));
+    assert!(
+        p.ends_with(&format!("(command: \"{}...\")", "\\x24".repeat(6))),
+        "{p}"
+    );
+    let p = one(&"p".repeat(30));
+    assert!(
+        p.ends_with(&format!("(command: \"{}\")", "p".repeat(30))),
+        "{p}"
+    );
+    let p = one(&"p".repeat(31));
+    assert!(
+        p.ends_with(&format!("(command: \"{}...\")", "p".repeat(27))),
+        "{p}"
+    );
+}
+
+/// The widest line the caps allow: 256 opens, two-digit stops, new delays, and
+/// 54 apps new or changed (64 changes), the first with a full program word and a new folder.
+#[test]
+fn the_widest_line_still_shows_a_program() {
+    let pin_n = |i: usize| app(&format!("o{i:03}"), "O", 1);
+    let mut base = cfg((0..256).map(pin_n).collect());
+    base.pre_launch_ms = 9;
+    let mut new: Vec<Entry> = (10..266).map(pin_n).collect();
+    for e in new.iter_mut().take(44) {
+        e.label = "$".repeat(16);
+        e.exec = format!("{}x", "&".repeat(8));
+        e.cwd = Some("/tmp".into());
+    }
+    let p = compute(&base, &cfg(new), "0123-4567-89ab-cdef")
+        .unwrap()
+        .prompt;
+    assert!(p.len() <= MAX_PROMPT_BYTES, "{} {p}", p.len());
+    assert!(
+        p.contains(
+            "opens 256 apps at login, stops 10, new delays; new or changed: \"?\" (command: \""
+        ),
+        "{p}"
+    );
+    assert!(p.contains(", folder) and 53 more"), "{p}");
+}

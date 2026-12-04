@@ -78,6 +78,34 @@ fn prompt_name(e: &Entry) -> String {
     prompt_word(name(e))
 }
 
+/// A program word for the prompt: escaped like a name, then cut at a whole
+/// escape to fit, so no choice of characters hides it.
+fn prompt_program_word(full: &str) -> String {
+    let cap = 2 * PROMPT_NAME_CHARS - 2;
+    let units: Vec<String> = full
+        .chars()
+        .map(|c| {
+            escape(c.encode_utf8(&mut [0; 4]))
+                .replace('$', "\\x24")
+                .replace('<', "\\x3c")
+                .replace('&', "\\x26")
+        })
+        .collect();
+    let mut inner = String::new();
+    if units.iter().map(String::len).sum::<usize>() <= cap {
+        inner = units.concat();
+    } else {
+        for u in &units {
+            if inner.len() + u.len() + 3 > cap {
+                break;
+            }
+            inner.push_str(u);
+        }
+        inner.push_str("...");
+    }
+    format!("\"{inner}\"")
+}
+
 /// The program a pin runs at login: the last path part of the signed argv's
 /// first word.
 fn prompt_program(e: &Entry) -> String {
@@ -85,7 +113,7 @@ fn prompt_program(e: &Entry) -> String {
         .into_iter()
         .next()
         .unwrap_or_default();
-    prompt_word(argv0.rsplit('/').next().unwrap_or_default())
+    prompt_program_word(argv0.rsplit('/').next().unwrap_or_default())
 }
 
 /// One new or changed app on the prompt line: its name (or `"?"` when names

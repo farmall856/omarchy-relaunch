@@ -40,8 +40,15 @@ program block removals for as long as it liked.
   part of the signed argv's first word, never its arguments:
   `"Firefox" (command: "firefox-esr")`; a changed folder adds `folder`. Those
   apps come first; to fit, names are cut before programs, apps before counts,
-  and counts never are. relaunchd signs only a document whose digest is the
-  one the code came from. The review's first line shows the same code. The
+  and counts never are. A program word is cut at a whole escape, never
+  replaced. relaunchd signs only a document whose digest is the one the code
+  came from.
+- **What the dialog cannot say.** It names at most two apps, chosen by panel
+  order (workspace, then name), so others are only counted. A program is
+  shown by its last path part: `/home/u/.cache/firefox` and `/usr/bin/firefox`
+  look the same, a change of arguments alone shows the unchanged program, and
+  a wrapper (`bash`, `env`, `xdg-terminal-exec`) is shown instead of what it
+  runs. Only the full review, with the same check code, says all of it. The review's first line shows the same code. The
   panel is user-writable, so the code helps only a user who compares the two.
 - **Once a change is sent for signing, its result is always handled.** After
   Authorize, or once a reduce is sent, Cancel does not kill the helper. The
