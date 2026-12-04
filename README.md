@@ -311,6 +311,7 @@ then the command that ran.
 | `placed` | Its window came up and was moved to its workspace. | Nothing. |
 | `MISPLACED on ws N` | Its window came up, but ended on workspace N. | Look for a window rule of yours, or the app itself, moving it. |
 | `NO-SHOW (no window)` | The command ran, but no window of that app appeared. | The captured command does not open a window: [change it](#change-an-apps-launch-command). |
+| `UNMATCHED (…)` | The window list could not be read before launching, so Relaunch only moved a window opened by the very process it started, and none was. Any window the app opened was left where it opened. | Nothing to change; the next boot tries again. If it happens every boot, check `hyprctl clients` works at login. |
 | `verify-failed (…)` | Its launcher no longer matches what you signed. | Capture and Authorize again. |
 | `not_found (command not found: …)` | The program is not installed, or not on your `PATH`. | Install it, or [change the command](#change-an-apps-launch-command). |
 | `failed (…)` | It could not start, or exited at once. | Run the command in a terminal to see why. |

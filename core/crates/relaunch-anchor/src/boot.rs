@@ -678,6 +678,13 @@ mod tests {
         r
     }
 
+    fn seen(r: &Record) -> Vec<Option<&str>> {
+        r.launches
+            .iter()
+            .map(|l| l.placement.as_ref().and_then(|p| p.seen_class.as_deref()))
+            .collect()
+    }
+
     fn outcomes(r: &Record) -> Vec<(&str, Option<i64>)> {
         r.launches
             .iter()
@@ -1001,6 +1008,11 @@ mod tests {
         assert_eq!(host.events[..launch], ["sleep 50", "sleep 50"]);
         assert_eq!(outcomes(&r), [("placed", Some(2))]);
         assert!(!host.events.iter().any(|e| e.starts_with("move 0x100")));
+        assert_eq!(
+            seen(&r),
+            [None],
+            "taken while watching, not by the late pid pass"
+        );
         assert_eq!((r.outcome, r.reason.as_str()), ("landed", ""));
     }
 
@@ -1025,6 +1037,11 @@ mod tests {
             host.events
         );
         assert_eq!(outcomes(&r), [("placed", Some(2))]);
+        assert_eq!(
+            seen(&r),
+            [None],
+            "taken while watching, not by the late pid pass"
+        );
         assert!(r.reason.contains("could not be read"), "{}", r.reason);
     }
 
@@ -1061,6 +1078,30 @@ mod tests {
         let problem = r.launches[0].problem().unwrap();
         assert!(problem.contains("could not be read"), "{problem}");
         assert!(r.log().contains("UNMATCHED ("), "{}", r.log());
+        assert!(
+            r.log().contains("(1 not matched to a window;"),
+            "{}",
+            r.log()
+        );
+    }
+
+    #[test]
+    fn an_unmatched_launch_still_says_how_its_command_ended() {
+        let mut host = Fake::new();
+        host.blind_reads = 5;
+        host.never = vec!["foot".into()];
+        host.exits = vec![("foot".into(), Exit::Code(127))];
+        let r = go(
+            "by-pid-exit",
+            doc(0, 0, vec![entry(1, "foot", "foot", 2)]),
+            &mut host,
+        );
+        assert_eq!(outcomes(&r), [("unmatched", None)]);
+        let problem = r.launches[0].problem().unwrap();
+        assert!(
+            problem.contains("could not be read") && problem.contains("127"),
+            "{problem}"
+        );
     }
 
     #[test]

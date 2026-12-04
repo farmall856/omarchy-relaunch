@@ -160,9 +160,9 @@ pub fn is_assignment(word: &str) -> bool {
 #[must_use]
 pub fn is_bash_assignment(word: &str) -> bool {
     is_assignment(word)
-        || word.split_once("+=").is_some_and(|(name, value)| {
-            is_assignment(&format!("{name}={value}")) && !name.contains('=')
-        })
+        || word
+            .split_once("+=")
+            .is_some_and(|(name, value)| is_assignment(&format!("{name}={value}")))
 }
 
 /// A builtin or reserved word (a word naming a path is neither).
@@ -338,6 +338,18 @@ pub fn split_ifs(s: &str) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_assignment_shaped_first_word_is_escaped_only_for_a_command_line() {
+        use super::{is_bash_assignment, quote_argv, quote_command};
+        assert!(is_bash_assignment("a=/x") && is_bash_assignment("a+=x"));
+        assert!(!is_bash_assignment("a+b=x") && !is_bash_assignment("1+=x"));
+        assert!(!is_bash_assignment("a\\=x") && !is_bash_assignment("+=x"));
+        assert_eq!(quote_command(&["a=/x", "y"]), "a\\=/x y");
+        assert_eq!(quote_command(&["a+=x"]), "a+\\=x");
+        assert_eq!(quote_command(&["x", "--a=b"]), "x --a=b");
+        assert_eq!(quote_argv(&["a=/x", "y"]), "a=/x y", "printf %q");
+    }
+
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 

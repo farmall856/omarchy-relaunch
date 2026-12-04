@@ -276,6 +276,8 @@ fn a_pins_command_text_reads_back_to_its_exec() {
         assert_eq!(entry(&p, "Off", 6).exec, exec, "{exec:?} shown as {text:?}");
     }
     assert_eq!(exec_text("/usr/bin/bash -c proton-mail"), "proton-mail");
+    assert_eq!(exec_text("foo -c bar"), "foo -c bar");
+    assert_eq!(exec_text("/usr/bin/bash -x bar"), "/usr/bin/bash -x bar");
     assert_eq!(exec_text("/opt/My\\ App/run --x"), "/opt/My\\ App/run --x");
 }
 

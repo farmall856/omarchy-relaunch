@@ -134,12 +134,13 @@ impl Launch {
             });
         };
         if p.outcome == "unmatched" {
-            return Some(
-                "the window list could not be read before launching, so a window was \
-                 taken only from the process this launch started, and none came from it; \
-                 any window it opened was left where it opened"
-                    .to_owned(),
-            );
+            let said = "the window list could not be read before launching, so a window was \
+                        taken only from the process this launch started, and none came from it; \
+                        any window it opened was left where it opened";
+            return Some(match self.exit {
+                Some(e) => format!("{said}; the command {}", e.describe()),
+                None => said.to_owned(),
+            });
         }
         if p.outcome == "misplaced" {
             return Some(match p.actual_workspace {
@@ -315,10 +316,22 @@ impl Record {
                         .is_some_and(|p| p.outcome == "misplaced")
                 })
                 .count();
-            let unopened = self.launches.len() - placed - misplaced;
+            let unmatched = self
+                .launches
+                .iter()
+                .filter(|l| {
+                    l.placement
+                        .as_ref()
+                        .is_some_and(|p| p.outcome == "unmatched")
+                })
+                .count();
+            let unopened = self.launches.len() - placed - misplaced - unmatched;
             let mut notes = Vec::new();
             if unopened > 0 {
                 notes.push(format!("{unopened} did not open"));
+            }
+            if unmatched > 0 {
+                notes.push(format!("{unmatched} not matched to a window"));
             }
             if misplaced > 0 {
                 notes.push(format!("{misplaced} on another workspace"));
