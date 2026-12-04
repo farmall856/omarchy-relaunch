@@ -16,7 +16,7 @@ leave the user's desktop or files in a wrong state they would notice;
 | 3 | relaunchctl driver (one change, end to end) | `relaunchctl/src/driver.rs`, `bus.rs` | medium | `driver.rs` unit tests; Model 1 |
 | 4 | Panel change lifecycle (TxnLifecycle) and action queue | `TxnLifecycle.js`, `Panel.qml` | high | `RelaunchTxnFixed.tla` (archive, Model 1); `tests/txn-lifecycle.test.js`, `txn-races.test.js` |
 | 5 | Enrollment and keys | `relaunchd/src/store.rs`, `engine.rs` (enroll on first commit, purge) | high | `RelaunchAuthority.tla` (EnrollFresh, Reachable_Reenrolled); `store_umask.rs` |
-| 6 | Boot: verify, flags, launch, placement | `relaunch-anchor/src/boot.rs`, `verify.rs`, `main.rs` | medium | `boot.rs` unit tests with `Fake` host; `tests/anchor.rs`; real reboots (`docs/laptop-test-plan.md`) |
+| 6 | Boot: verify, flags, launch, placement | `relaunch-anchor/src/boot.rs`, `verify.rs`, `main.rs` | medium | `BootCorrelate.tla` (TLC, window matching); `boot.rs` unit tests with `Fake` host; `tests/anchor.rs`; real reboots (`docs/laptop-test-plan.md`) |
 | 7 | Last-boot record | `relaunch-anchor/src/report.rs`, `LastBoot.js` | low | `report.rs` tests; `tests/last-boot.test.js` |
 | 8 | Capture (windows -> proposal) | `relaunch-engine/src/propose.rs`, `capture` | medium | `tests/capture-test.sh`, differential, `restore-parity.sh --live` |
 | 9 | Boot-tools install, update, wiring (CoreInstall) | `CoreInstall.js`, `Panel.qml`, `hooks.rs` | medium | `tests/install-test.sh`, `hooks-test.sh` |
@@ -130,10 +130,20 @@ written 0600 under a 077 umask (`store_umask.rs`).
 `verify` (signature, uid, user, generation against `public.json`), then the
 flags (`disabled`, then `skip-once`, which is consumed), then launch in
 rounds by workspace and watch for each window, placing it. **Open:** a
-`skip-once` survives a boot that failed verification (B4); the set of
-windows that existed before boot is empty when the first `hyprctl clients`
-read fails, so a window that was already open can be taken for a launched one
-and moved (B3).
+`skip-once` survives a boot that failed verification (B4).
+
+**Window matching** (`BootCorrelate.tla`): the window list is read before the
+first launch, retrying a failed read for up to the correlate time; every
+window it lists is never taken. If no read succeeds, a launch takes only a
+window carrying the pid it spawned. TLC checks NoPreexistingMoved,
+OneWindowOneLaunch and ByPidOwnOnly (4,113 states); five sanity properties
+are reached, and the two seeded bugs (`noBaseline`, the code before the B3
+fix, and `knownStale`) are caught. The model's accepted limit,
+`Reachable_StrangerTaken`: with a first read, matching is by class, so
+another process's window of that class mapped during boot can be taken.
+The unit tests tie it to the code: `a_failed_first_read_is_retried_before_anything_launches`
+(ReadFails then ReadSucceeds), `without_a_first_read_only_a_window_of_the_launched_process_is_placed`
+(GiveUp, then Take by pid) and `a_window_open_before_boot_is_never_taken_when_the_first_read_fails`.
 
 ## 7. Last-boot record
 

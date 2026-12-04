@@ -34,3 +34,12 @@ RelaunchTxn_InstalledMatchesCommitted.cfg violates InstalledMatchesCommitted
 RelaunchTxn_NoLostUpdate.cfg violates NoLostUpdate
 RelaunchTxn_NoSignAfterCancel.cfg violates NoSignAfterCancel
 RelaunchTxn_Sanity.cfg pass
+# Boot window matching (B3): what boot may take as a launch's window.
+BootCorrelate_Mut_knownStale_OneWindowOneLaunch.cfg violates OneWindowOneLaunch
+BootCorrelate_Mut_noBaseline_NoPreexistingMoved.cfg violates NoPreexistingMoved
+BootCorrelate_Reachable_BothTaken.cfg violates Reachable_BothTaken
+BootCorrelate_Reachable_GaveUp.cfg violates Reachable_GaveUp
+BootCorrelate_Reachable_StrangerTaken.cfg violates Reachable_StrangerTaken
+BootCorrelate_Reachable_TakenAfterRetry.cfg violates Reachable_TakenAfterRetry
+BootCorrelate_Reachable_TakenByPid.cfg violates Reachable_TakenByPid
+BootCorrelate_Safety.cfg pass

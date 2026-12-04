@@ -4,7 +4,7 @@ Found on 2026-12-03 by the property tests (`core/proptests`), the
 state-machine inventory (`docs/state-machines.md`) and the TLA+ models
 (`docs/tla/`). Each reproduction asserts the correct behaviour. While a
 finding is open it is kept out of the gate (Rust `#[ignore]`, or
-`tests/findings.sh`); its fix moves it into the normal suite. Fixed: B2.
+`tests/findings.sh`); its fix moves it into the normal suite. Fixed: B2, B3.
 
 Severity: **high** = signs, deletes or launches the wrong thing; **medium** =
 leaves the desktop or the user's files wrong in a way they would notice;
@@ -16,7 +16,7 @@ the current code.
 |---|---|---|---|
 | B1 | medium | Removal after the package is gone fails for a marketplace install | `tests/findings.sh` (B1a, B1b) |
 | B2 | medium | **Fixed.** A first word shaped like `NAME=/path` makes bash run the second word | `core/proptests/tests/shell.rs` `exec_from_argv_runs_a_program_named_like_an_assignment`, `bash_runs_the_first_word_even_when_it_looks_like_an_assignment` |
-| B3 | medium | An unreadable first window list at boot lets a window open before boot be moved | `relaunch-anchor` `boot::tests::a_window_open_before_boot_is_never_taken_when_the_first_read_fails` |
+| B3 | medium | **Fixed.** An unreadable first window list at boot lets a window open before boot be moved | `relaunch-anchor` `boot::tests::a_window_open_before_boot_is_never_taken_when_the_first_read_fails` |
 | B4 | low | `skip-once` outlives a boot that did not run, and a failed removal of it is ignored | `boot::tests::skip_once_is_spent_by_the_next_boot_even_one_that_launches_nothing` |
 | B5 | low | A launcher's canonical `Exec` can carry a control character | `core/proptests/tests/desktop.rs` `a_launcher_canonical_exec_has_no_control_characters` |
 | B6 | low | A purge the user declined is reported as a failure, with advice to retry | observed on this laptop on 2026-12-03 |
@@ -58,6 +58,14 @@ through bash, as written, instead of running `PATH=/opt/x/bin` as a program.
 fails, the set is empty, and a window of the same class that was open before
 boot is taken as the launched one and moved: the reproduction moves `0x100`
 from workspace 9 to 2.
+
+**Fix:** boot retries the read for up to the correlate time (5 s) before the
+first launch. If no read succeeds, it still launches, but a launch takes
+only a window whose pid is the one it spawned, which no window open before
+boot can carry; the boot record says so. An app that maps its window from a
+different process (a terminal server, a single-instance hand-off) is then
+left where it opened, and reported as not placed. Model:
+`docs/tla/BootCorrelate.tla`.
 
 ## B4: skip-once outlives a boot that did not run (low)
 

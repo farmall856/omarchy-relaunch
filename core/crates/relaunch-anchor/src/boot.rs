@@ -188,12 +188,7 @@ pub fn run(
     let groups = groups(&order);
     let rounds = groups.iter().map(Vec::len).max().unwrap_or(0);
 
-    let mut known: BTreeSet<String> = host
-        .windows()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|w| w.address)
-        .collect();
+    let (mut known, by_pid) = windows_before(host, timing.correlate, timing.poll);
     let mut launches: Vec<Launch> = own.into_iter().map(refused).collect();
     for round in 0..rounds {
         if round > 0 {
@@ -220,6 +215,7 @@ pub fn run(
             &mut launches,
             &batch,
             &mut known,
+            by_pid,
             timing.correlate,
             timing.poll,
             host,
@@ -232,6 +228,7 @@ pub fn run(
         &mut launches,
         &missing,
         &mut known,
+        by_pid,
         timing.sweep,
         timing.sweep_interval,
         host,
@@ -241,11 +238,38 @@ pub fn run(
     note_exits(&mut launches, host);
 
     let landed = !launches.is_empty() && launches.iter().all(Launch::placed);
+    let reason = if by_pid {
+        "the window list could not be read before launching, so only a window of a launched process was placed"
+    } else {
+        ""
+    };
     Record {
         pre_launch_ms: cfg.pre_launch_ms,
         post_launch_ms: cfg.post_launch_ms.max(MIN_POST_LAUNCH_MS),
         launches,
-        ..record(if landed { "landed" } else { "launched" }, "")
+        ..record(if landed { "landed" } else { "launched" }, reason)
+    }
+}
+
+/// The addresses of the windows open before the first launch, none of
+/// which is ever taken as a launch's, read every `interval` for up to
+/// `limit` until a read succeeds. If none does, the set is empty and the
+/// flag is set: a launch's window is then only one carrying its own pid.
+fn windows_before(
+    host: &mut impl Host,
+    limit: Duration,
+    interval: Duration,
+) -> (BTreeSet<String>, bool) {
+    let mut elapsed = Duration::ZERO;
+    loop {
+        if let Some(windows) = host.windows() {
+            return (windows.into_iter().map(|w| w.address).collect(), false);
+        }
+        if elapsed >= limit || interval.is_zero() {
+            return (BTreeSet::new(), true);
+        }
+        host.sleep(interval);
+        elapsed += interval;
     }
 }
 
@@ -275,14 +299,16 @@ fn unclaimed(launches: &[Launch], i: usize) -> bool {
 }
 
 /// Read windows every `interval` for up to `limit`, giving each launch in
-/// `waiting` (in order) the first new window of its class, and placing that
-/// window: moved to the launch's workspace and floated or tiled as captured,
-/// each only if it is not already so. A recognised window joins `known`, so
-/// it is never given to a second launch.
+/// `waiting` (in order) the first new window of its class (with `by_pid`,
+/// only one whose pid is the launch's), and placing that window: moved to
+/// the launch's workspace and floated or tiled as captured, each only if it
+/// is not already so. A recognised window joins `known`, so it is never
+/// given to a second launch.
 fn watch(
     launches: &mut [Launch],
     waiting: &[usize],
     known: &mut BTreeSet<String>,
+    by_pid: bool,
     limit: Duration,
     interval: Duration,
     host: &mut impl Host,
@@ -300,9 +326,10 @@ fn watch(
                 let Some(l) = launches.get_mut(i) else {
                     continue;
                 };
+                let ours = |w: &Window| !by_pid || l.pid.is_some_and(|p| p > 0 && w.pid == Some(p));
                 let Some(w) = windows
                     .iter()
-                    .find(|w| !known.contains(&w.address) && w.is_of(&l.window_class))
+                    .find(|w| !known.contains(&w.address) && w.is_of(&l.window_class) && ours(w))
                 else {
                     continue;
                 };
@@ -933,7 +960,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "B3 in docs/bug-inventory.md: not fixed yet"]
     fn a_window_open_before_boot_is_never_taken_when_the_first_read_fails() {
         let mut host = Fake::new().existing("foot", 9);
         host.blind_reads = 1;
@@ -949,6 +975,46 @@ mod tests {
             host.events,
             outcomes(&r)
         );
+    }
+
+    #[test]
+    fn a_failed_first_read_is_retried_before_anything_launches() {
+        let mut host = Fake::new().existing("foot", 9);
+        host.blind_reads = 2;
+        let r = go(
+            "retry",
+            doc(0, 0, vec![entry(1, "foot", "foot", 2)]),
+            &mut host,
+        );
+        let launch = host.events.iter().position(|e| e == "launch foot").unwrap();
+        assert_eq!(host.events[..launch], ["sleep 50", "sleep 50"]);
+        assert_eq!(outcomes(&r), [("placed", Some(2))]);
+        assert!(!host.events.iter().any(|e| e.starts_with("move 0x100")));
+        assert_eq!((r.outcome, r.reason.as_str()), ("landed", ""));
+    }
+
+    #[test]
+    fn without_a_first_read_only_a_window_of_the_launched_process_is_placed() {
+        let mut host = Fake::new().existing("foot", 9);
+        host.windows[0].pid = Some(42);
+        host.blind_reads = 5;
+        let r = go(
+            "by-pid",
+            doc(0, 0, vec![entry(1, "foot", "foot", 2)]),
+            &mut host,
+        );
+        assert!(
+            !host.events.iter().any(|e| e.starts_with("move 0x100")),
+            "{:?}",
+            host.events
+        );
+        assert!(
+            host.events.iter().any(|e| e == "move 0x101 2"),
+            "{:?}",
+            host.events
+        );
+        assert_eq!(outcomes(&r), [("placed", Some(2))]);
+        assert!(r.reason.contains("could not be read"), "{}", r.reason);
     }
 
     #[test]

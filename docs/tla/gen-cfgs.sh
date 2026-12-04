@@ -28,3 +28,17 @@ mut noPhase1Check NoPromptForStale
 mut disconnectKeepsTxn PendingIsLive
 mut disconnectKeepsTxn NoCommitAfterWatch
 mut purgeIgnoresRecord NoPurgeAfterWatch
+
+# BootCorrelate.tla: boot's window matching (B3).
+spec=BootCorrelate
+rm -f "$spec"_*.cfg
+bconsts() { # $1 = bug
+  printf 'SPECIFICATION Spec\nCONSTANTS\n  NONE = NONE\n  Pre = {p1, p2}\n  New = {n1, n2, n3}\n  Launches = {l1, l2}\n  MaxFails = 2\n  Bug = "%s"\n' "$1"
+}
+{ bconsts none; for inv in TypeOK NoPreexistingMoved OneWindowOneLaunch ByPidOwnOnly; do printf 'INVARIANT %s\n' "$inv"; done; } >"${spec}_Safety.cfg"
+for inv in Reachable_GaveUp Reachable_TakenByPid Reachable_TakenAfterRetry Reachable_BothTaken Reachable_StrangerTaken; do
+  { bconsts none; printf 'INVARIANT %s\n' "$inv"; } >"${spec}_${inv}.cfg"
+done
+bmut() { { bconsts "$1"; printf 'INVARIANT %s\n' "$2"; } >"${spec}_Mut_${1}_${2}.cfg"; }
+bmut noBaseline NoPreexistingMoved
+bmut knownStale OneWindowOneLaunch
