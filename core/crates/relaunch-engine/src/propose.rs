@@ -1278,6 +1278,23 @@ mod tests {
     }
 
     #[test]
+    fn capture_rebuilds_an_out_of_date_list_and_add_refuses_it() {
+        let (mut env, root) = store_at("capture-stale", Some(3));
+        with_config(&mut env, &root, 2, &[]);
+        let hyprctl = root.join("hyprctl");
+        std::fs::write(&hyprctl, "#!/bin/sh\necho '[]'\n").unwrap();
+        std::fs::set_permissions(
+            &hyprctl,
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        env.hyprctl = hyprctl.into_os_string();
+        assert!(run(&env, SaveMode::Replace).is_ok());
+        assert!(run(&env, SaveMode::Merge).is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn only_the_committed_generation_is_installed() {
         let (mut env, root) = store_at("install", Some(3));
         assert!(require_committed(&env, 2).is_err());

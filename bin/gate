@@ -64,8 +64,11 @@ else
       printf '    %s: %s\n' "$pass" "$(tail -1 "$out/$pass.log")"
     done
     missed="$out/missed.txt"
-    { grep -v '^crates/relaunch-engine/' "$out/default/mutants.out/missed.txt" 2>/dev/null || true
-      cat "$out/fixtures/mutants.out/missed.txt" 2>/dev/null || true; } | sort -u >"$out/after-cargo.txt"
+    # An engine mutant is missed only if both builds miss it (some code is
+    # compiled differently with fixtures); every other crate is in the first.
+    missed_in() { sed -E 's/^([^:]+):[0-9]+:[0-9]+: /\1: /' "$out/$1/mutants.out/missed.txt" 2>/dev/null | sort -u || true; }
+    { missed_in default | grep -v '^crates/relaunch-engine/' || true
+      comm -12 <(missed_in default | grep '^crates/relaunch-engine/' || true) <(missed_in fixtures); } >"$out/after-cargo.txt"
     MUTANTS_BIN="$mutants" nice -n 10 "$ROOT/tests/mutants-shell.sh" "$out/after-cargo.txt" "$out/changes.diff" "$out" >"$missed"
     printf '    after the shell suites: %s of %s still missed\n' "$(wc -l <"$missed")" "$(wc -l <"$out/after-cargo.txt")"
     unexplained="$(sed -E 's/^([^:]+):[0-9]+:[0-9]+: /\1: /' "$missed" 2>/dev/null | sort -u \

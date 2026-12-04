@@ -60,7 +60,20 @@ meant to catch them.
 **Model-based test:** `core/proptests/tests/txn.rs` drives the real `Engine`
 with random Prepare/Authorize/Reduce/Purge/Disconnect/Tick sequences across
 three senders, including a Reduce during a running polkit check, and checks
-pending state, generation and signature after every step.
+pending state, generation and signature after every step. Its checks map
+to the model's invariants:
+
+| Model invariant | Check in `txn.rs` |
+|---|---|
+| NoLostUpdate | an authorize whose prepare predates a Reduce or Purge (epoch changed) returns `Stale` and signs nothing |
+| NoPromptForStale | a Reduce during the polkit check makes the approved change `Stale` (`a_removal_during_a_check_makes_the_approved_change_stale`) |
+| NoCommitAfterWatch, PendingIsLive | a Disconnect of the sender clears the pending change; `has_pending`/`any_pending` equal the model after every step |
+| OneSlot | a second Prepare while one is pending returns `Busy` |
+| GenMonotone | the stored generations stay equal, step by one, or reset to 0 by a purge (`the_lifecycle_matches_the_model`) |
+| EnrollFresh, NoPurgeAfterWatch | not checked here: covered by `relaunchd/tests/engine.rs` (`purge_then_reenroll_yields_a_new_enrollment_id`, `one_purge_check_per_uid_and_a_disconnect_cancels_it`) |
+
+Every committed list is verified against the signing key and equals the
+proposal that was prepared, so what was reviewed is exactly what was signed.
 
 **Open:** none in relaunchd. Freshness across a purge and re-enrolment (S6)
 is not a bug here: a transaction freezes the enrollment id at prepare and

@@ -291,6 +291,16 @@ mod tests {
         assert_ne!(e.config_dir, PathBuf::from(""));
     }
 
+    #[test]
+    #[cfg(not(feature = "fixtures"))]
+    fn naming_a_config_dir_leaves_the_installed_state_alone() {
+        assert_eq!(env(&[]).state_root, Some(PathBuf::from(STATE_ROOT)));
+        assert_eq!(
+            env(&[("RELAUNCH_CONFIG_DIR", "/tmp/probe")]).state_root,
+            None
+        );
+    }
+
     #[cfg(not(feature = "fixtures"))]
     #[test]
     fn release_build_ignores_fixture_overrides() {

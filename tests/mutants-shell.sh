@@ -2,7 +2,7 @@
 # The engine mutants cargo test missed, against the shell suites that drive the
 # engine binary (the fixture suite, capture, hooks and the differential).
 #   mutants-shell.sh <missed.txt> <changes.diff> <workdir>
-# Prints the mutants still missed, one per line, as cargo-mutants names them.
+# Prints the mutants still missed, one per line, without line and column.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MISSED="$1" CHANGES="$2" WORK="$3"
@@ -17,12 +17,14 @@ grep -v '^crates/relaunch-engine/' "$MISSED" || true
   --features relaunch-engine/fixtures) >"$WORK/mutants.json"
 mkdir -p "$WORK/patches"
 python3 -I - "$WORK/mutants.json" "$WORK/engine-missed.txt" "$WORK/patches" <<'EOF'
-import json, pathlib, sys
-ms = {m["name"]: m for m in json.load(open(sys.argv[1]))}
+import json, pathlib, re, sys
+bare = lambda name: re.sub(r"^([^:]+):[0-9]+:[0-9]+: ", r"\1: ", name)
+wanted = set(pathlib.Path(sys.argv[2]).read_text().splitlines())
 out = pathlib.Path(sys.argv[3])
-for i, name in enumerate(pathlib.Path(sys.argv[2]).read_text().splitlines()):
-    (out / f"{i:03d}.diff").write_text(ms[name]["diff"])
-    (out / f"{i:03d}.name").write_text(name)
+hits = [m for m in json.load(open(sys.argv[1])) if bare(m["name"]) in wanted]
+for i, m in enumerate(hits):
+    (out / f"{i:03d}.diff").write_text(m["diff"])
+    (out / f"{i:03d}.name").write_text(bare(m["name"]))
 EOF
 
 C="$WORK/copy"
@@ -48,4 +50,4 @@ for d in "$WORK"/patches/*.diff; do
   fi
   (cd "$C/core" && patch -s -R -p0 <"$d")
   $caught || printf '%s\n' "$name"
-done
+done | sort -u

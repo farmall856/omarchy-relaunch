@@ -714,6 +714,29 @@ mod tests {
     }
 
     #[test]
+    fn a_full_list_offers_no_window_to_add() {
+        let (cases, mut entries) = every_case();
+        let pad = entries[0].clone();
+        while entries.len() < MAX_ENTRIES {
+            let mut e = pad.clone();
+            e.window_class = format!("pad-{}", entries.len());
+            entries.push(e);
+        }
+        let windows: Vec<Window> = cases.iter().map(|(w, _)| w.clone()).collect();
+        let observed: Vec<Option<Observed>> = cases.iter().map(|(_, o)| o.clone()).collect();
+        let (_, running) = windows_rows(&stored_of(&entries), &observed, &windows);
+        let reason = |a: &str| {
+            running
+                .iter()
+                .find(|r| r.get("address") == Some(&json!(a)))
+                .and_then(|r| r.get("reason"))
+                .cloned()
+        };
+        assert_eq!(reason("0xc"), Some(json!("entry-limit")));
+        assert_eq!(reason("0x12"), Some(json!("special-workspace")));
+    }
+
+    #[test]
     fn no_subset_or_order_of_windows_loses_one() {
         let (cases, entries) = every_case();
         let stored = stored_of(&entries);
