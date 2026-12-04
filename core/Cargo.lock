@@ -649,6 +649,7 @@ dependencies = [
  "hex",
  "nix",
  "relaunch-core",
+ "relaunch-desktop",
  "relaunch-sys",
  "serde",
  "serde_json",

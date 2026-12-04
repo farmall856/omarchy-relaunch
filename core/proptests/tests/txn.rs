@@ -550,6 +550,16 @@ proptest! {
         prop_assert!(d.prompt.starts_with(&head), "{}", d.prompt);
         prop_assert!(d.prompt.chars().all(|c| matches!(c, ' '..='~')), "{:?}", d.prompt);
         prop_assert!(!d.prompt.contains(['$', '<', '&']), "{}", d.prompt);
+        // An app that will run a program it did not run before always shows one.
+        let before: std::collections::BTreeMap<_, _> =
+            base.entries.iter().map(|e| (e.class.clone(), e)).collect();
+        let new_program = proposal.entries.iter().any(|e| {
+            e.enabled
+                && before
+                    .get(&e.class)
+                    .is_none_or(|b| !b.enabled || b.exec != e.exec)
+        });
+        prop_assert_eq!(d.prompt.contains(" (command: \""), new_program, "{}", d.prompt);
     }
 
     /// Two documents that would sign different bytes never show the same code.

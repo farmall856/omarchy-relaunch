@@ -47,7 +47,11 @@ stub pacman 'if [[ "$1" == -U ]]; then
   exit 0
 fi
 [[ "$1" == -Q && -n "${INSTALLED:-}" ]] && { echo "omarchy-relaunch $INSTALLED"; exit 0; }; exit 1'
-stub makepkg 'printf "makepkg %s [%s]\n" "$*" "$(LC_ALL=C ls -A | tr "\n" " ")" >>"$LOG"'
+# makepkg: logs its arguments, where it puts the package and what is in the
+# build folder, then leaves a package for the PKGBUILD's version and the machine.
+stub makepkg 'printf "makepkg %s PKGDEST=%s PKGEXT=%s [%s]\n" "$*" "${PKGDEST##*/}" "$PKGEXT" "$(LC_ALL=C ls -A | tr "\n" " ")" >>"$LOG"
+v="$(sed -n "s/^pkgver=//p" PKGBUILD)-$(sed -n "s/^pkgrel=//p" PKGBUILD)"
+[[ -n "${NOBUILD:-}" ]] || cp "$ASSET" "$PKGDEST/omarchy-relaunch-$v-$(uname -m).pkg.tar.zst"'
 stub fakeroot 'exit 0'
 stub uname 'echo "${MACHINE:-x86_64}"'
 stub gh 'case "$1 ${2:-}" in
@@ -79,7 +83,7 @@ t() {
   : >"$c/log"
   mkdir -p "$c/root"
   (cd "$c" && env PATH="$BIN:$PATH" LOG="$c/log" ASSET="$ASSET" XDG_RUNTIME_DIR="$c" \
-    INSTALLED="${INSTALLED:-}" MACHINE="${MACHINE:-}" GH="${GH:-}" SWAP="${SWAP:-}" NOTTY="${NOTTY:-}" ROOTTMP="$c/root" \
+    INSTALLED="${INSTALLED:-}" MACHINE="${MACHINE:-}" GH="${GH:-}" SWAP="${SWAP:-}" NOBUILD="${NOBUILD:-}" NOTTY="${NOTTY:-}" ROOTTMP="$c/root" \
     bash "$c/packaging/boot-tools.sh" "$@" >"$c/out" 2>&1) || status=$?
   local bad=""
   [[ "$status" == "$want" ]] || bad="exit $status, wanted $want"
@@ -128,11 +132,15 @@ GH=ok t "signed-in gh: the install follows the attestation" 0 "^pacman -U" - "$r
 GH=bad t "an attestation that does not verify installs nothing" 1 "attestation does not verify" "^sudo" "$released" install
 
 MACHINE=aarch64 t "aarch64: built from source, never downloaded" 0 \
-  "^makepkg --syncdeps --install --rmdeps --clean --needed \[PKGBUILD omarchy-relaunch.install \]" "^curl|^sudo" "$released" install
-t "--source on x86_64 builds from source" 0 "^makepkg " "^curl|^sudo" "$released" install --source
-t "no release pinned yet: built from source" 0 "^makepkg .*--needed" "^curl" \
+  "^makepkg --syncdeps --rmdeps --clean PKGDEST=out PKGEXT=.pkg.tar.zst \[PKGBUILD omarchy-relaunch.install out \]" "^curl" "$released" install
+MACHINE=aarch64 t "a source build is installed through root's check, as built" 0 \
+  "^pacman -U --needed .*/root/relaunch-boot-tools\.[^/]+/omarchy-relaunch-$VER-aarch64\.pkg\.tar\.zst sha=$SUM " "^curl" "$released" install
+t "--source on x86_64 builds from source" 0 "^makepkg " "^curl" "$released" install --source
+SWAP=bytes t "a built package replaced before root reads it installs nothing" 1 "changed after it was checked" "^pacman -U" "$released" install --source
+NOBUILD=1 t "a build that leaves no package installs nothing" 1 "did not leave one" "^sudo" "$released" install --source
+t "no release pinned yet: built from source" 0 "^pacman -U --needed .*/root/" "^curl" \
   "version=$VER\ncommit=$COMMIT\nfile=\nsize=\nsha256=\n" install
-t "a reinstall from source rebuilds without --needed" 0 "^makepkg --syncdeps --install --rmdeps --clean \[" "--needed" - reinstall --source
+t "a reinstall from source rebuilds without --needed" 0 "^pacman -U /" "--needed" - reinstall --source
 t "a PKGBUILD that builds another commit is refused" 1 "_commit is not the pinned commit" "^makepkg" \
   "version=$VER\ncommit=${COMMIT//?/a}\nfile=\nsize=\nsha256=\n" install
 t "a PKGBUILD at another version is refused" 1 "version is not the pinned version" "^makepkg" \
@@ -152,7 +160,8 @@ t "no command is refused" 1 "usage" - - ""
 # Root's half re-checks the values it is given, whoever calls it: a size is
 # never evaluated, so an expression in it runs nothing.
 eval "$(sed -n "/^ROOT_STEP='/,/'\$/p" "$ROOT/packaging/boot-tools.sh")"
-for bad in "$FILE|a[\$(touch $W/ran)]|$SUM" "$FILE|0|$SUM" "../$FILE|$SIZE|$SUM" "$FILE|$SIZE|${SUM}0"; do
+for bad in "$FILE|a[\$(touch $W/ran)]|$SUM" "$FILE|0|$SUM" "../$FILE|$SIZE|$SUM" "$FILE|$SIZE|${SUM}0" \
+  "${FILE/x86_64/x86-64}|$SIZE|$SUM" "${FILE/x86_64/x86_64\/..}|$SIZE|$SUM"; do
   n=$((n + 1))
   IFS='|' read -r bn bs bsum <<<"$bad"
   out="$(PATH="$BIN:$PATH" TMPDIR="$W" bash -c "$ROOT_STEP" boot-tools-root "$bn" "$bs" "$bsum" <"$ASSET" 2>&1)" && st=0 || st=$?

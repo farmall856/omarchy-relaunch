@@ -84,7 +84,9 @@ x86_64, the release package's file name, size and SHA-256.
   --source`: the package is built on your machine from
   `packaging/arch/PKGBUILD`, whose source is the pinned commit. This needs
   `base-devel`, installs the Rust toolchain for the build and removes it
-  afterwards, and takes a few minutes.
+  afterwards, and takes a few minutes. The package is hashed as soon as the
+  build finishes and installed through the same root check as a release
+  package. The build itself runs as you, so it is only as safe as your account.
 
 Either way pacman asks for your password in a terminal window. The plugin
 itself never elevates.

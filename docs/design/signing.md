@@ -34,10 +34,13 @@ program block removals for as long as it liked.
 - **The approval dialog shows `relaunchd`'s words.** `diff::prompt` is one
   line of at most `MAX_PROMPT_BYTES`, because Omarchy's dialog shows one line
   and cuts the middle out of a longer one. The check code comes first; names
-  are shortened, quoted and escaped, `$` included (polkit expands `$(key)`),
-  and `<` and `&` (an agent may read markup). Names are dropped to fit, counts
-  never are, and commands never appear; a name whose command or folder changed
-  is followed by `(command)`, `(folder)` or both. relaunchd signs only a document whose digest is the
+  and program words are shortened, quoted and escaped, `$` included (polkit
+  expands `$(key)`), and `<` and `&` (an agent may read markup). A new app,
+  or one whose command changed, shows the program it will run, the last path
+  part of the signed argv's first word, never its arguments:
+  `"Firefox" (command: "firefox-esr")`; a changed folder adds `folder`. Those
+  apps come first; to fit, names are cut before programs, apps before counts,
+  and counts never are. relaunchd signs only a document whose digest is the
   one the code came from. The review's first line shows the same code. The
   panel is user-writable, so the code helps only a user who compares the two.
 - **Once a change is sent for signing, its result is always handled.** After

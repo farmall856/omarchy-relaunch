@@ -20,6 +20,7 @@ path = "src/main.rs"
 
 [dependencies]
 relaunch-core = { path = "../relaunch-core" }
+relaunch-desktop = { path = "../relaunch-desktop" }
 serde.workspace = true
 serde_json.workspace = true
 ed25519-dalek.workspace = true

@@ -17,8 +17,10 @@
 # Any other architecture, --source, or a pin with no release package: the
 # package is built here from packaging/arch/PKGBUILD, whose source is the
 # pinned commit. Either way pacman asks for the password; this script never
-# elevates anything else. A release package is checked again as root, on a
-# root-only copy, and pacman installs that copy.
+# elevates anything else. The package to install (the release package, or the
+# one just built, hashed as soon as makepkg finishes) is checked again as root,
+# on a root-only copy, and pacman installs that copy. A source build itself runs
+# as the user, so what the user's processes do during it is not checked.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -109,7 +111,7 @@ from_release() {
   else
     echo "(gh is not signed in, so the build attestation was not checked; the pinned SHA-256 was.)"
   fi
-  root_install "$f" "$@"
+  root_install "$f" "${P[file]}" "${P[size]}" "${P[sha256]}" "$@"
 }
 
 # The root half of an install from the release. pacman must open the bytes that
@@ -121,7 +123,7 @@ from_release() {
 ROOT_STEP='set -euo pipefail
 name="$1" size="$2" sum="$3"
 shift 3
-[[ "$name" =~ ^omarchy-relaunch-[0-9][0-9.]*-[1-9][0-9]*-x86_64\.pkg\.tar\.zst$ && "$size" =~ ^[1-9][0-9]{0,9}$ && "$sum" =~ ^[0-9a-f]{64}$ ]] \
+[[ "$name" =~ ^omarchy-relaunch-[0-9][0-9.]*-[1-9][0-9]*-[a-z0-9_]+\.pkg\.tar\.zst$ && "$size" =~ ^[1-9][0-9]{0,9}$ && "$sum" =~ ^[0-9a-f]{64}$ ]] \
   || { echo "boot-tools: the pin values are not valid: nothing was installed" >&2; exit 1; }
 { : </dev/tty; } 2>/dev/null \
   || { echo "boot-tools: pacman needs a terminal to ask its questions: nothing was installed" >&2; exit 1; }
@@ -136,17 +138,18 @@ head -c "$((size + 1))" >"$pkg" || changed
 printf "%s  %s\n" "$sum" "$pkg" | sha256sum -c --status - || changed
 pacman -U "$@" "$pkg" </dev/tty'
 
-# root_install <file> <pacman -U flags…>: one sudo, a fixed environment.
+# root_install <file> <name> <size> <sha256> <pacman -U flags…>: one sudo, a
+# fixed environment.
 root_install() {
-  local f="$1" env=(PATH=/usr/local/sbin:/usr/local/bin:/usr/bin TMPDIR=/run) v
-  shift
+  local f="$1" name="$2" size="$3" sum="$4" env=(PATH=/usr/local/sbin:/usr/local/bin:/usr/bin TMPDIR=/run) v
+  shift 4
   for v in LANG LC_ALL TERM; do
     if [[ "${!v:-}" =~ ^[A-Za-z0-9_.@-]+$ ]]; then env+=("$v=${!v}"); fi
   done
   # The user opens the package, on purpose (SC2024).
   # shellcheck disable=SC2024
   sudo /usr/bin/env -i "${env[@]}" /usr/bin/bash -c "$ROOT_STEP" boot-tools-root \
-    "${P[file]}" "${P[size]}" "${P[sha256]}" "$@" <"$f"
+    "$name" "$size" "$sum" "$@" <"$f"
 }
 
 # from_source <makepkg flags…>: build the pinned commit here, then install.
@@ -156,9 +159,18 @@ from_source() {
     die "building from source needs base-devel: sudo pacman -S --needed base-devel"
   fi
   workdir
+  mkdir "$WORK/out"
   cp "$ARCH_DIR/PKGBUILD" "$ARCH_DIR/$PKG.install" "$WORK/"
   echo "Building $PKG ${P[version]} from ${P[commit]:0:12} (this takes a few minutes)…"
-  (cd "$WORK" && makepkg --syncdeps --install --rmdeps --clean "$@")
+  (cd "$WORK" && PKGDEST="$WORK/out" PKGEXT=.pkg.tar.zst makepkg --syncdeps --rmdeps --clean)
+  local built=("$WORK/out/$PKG-${P[version]}-"*.pkg.tar.zst) f size sum
+  [[ ${#built[@]} == 1 && -f "${built[0]}" && ! -L "${built[0]}" ]] \
+    || die "the build did not leave one $PKG ${P[version]} package: nothing was installed"
+  f="${built[0]}"
+  size="$(stat -c %s "$f")"
+  sum="$(sha256sum "$f" | cut -d' ' -f1)"
+  echo "Built: SHA-256 $sum."
+  root_install "$f" "${f##*/}" "$size" "$sum" "$@"
 }
 
 run() {

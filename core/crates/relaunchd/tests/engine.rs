@@ -722,7 +722,7 @@ fn store_rejects_generation_regression() {
 }
 
 #[test]
-fn the_message_and_the_review_show_one_check_code_and_no_exec_text() {
+fn the_message_and_the_review_show_one_check_code_and_only_the_program() {
     let dir = TmpDir::new("msg");
     let clock = FixedClock(Arc::new(AtomicU64::new(0)));
     let calls = Arc::new(Mutex::new(vec![]));
@@ -740,7 +740,10 @@ fn the_message_and_the_review_show_one_check_code_and_no_exec_text() {
             USER,
             ":1.1",
             None,
-            proposal(vec![entry("secretapp", 1)]),
+            proposal(vec![Entry {
+                exec: "/usr/bin/run-secretapp --token=hunter2".into(),
+                ..entry("secretapp", 1)
+            }]),
         )
         .unwrap();
     eng.authorize(UID, ":1.1", &p.txid.unwrap()).unwrap();
@@ -758,9 +761,10 @@ fn the_message_and_the_review_show_one_check_code_and_no_exec_text() {
         !msg.contains(&p.code.unwrap()),
         "the pairing code is not shown"
     );
+    assert!(msg.contains("(command: \"run-secretapp\")"), "{msg}");
     assert!(
-        !msg.contains("run-secretapp"),
-        "exec text must not reach the polkit message"
+        !msg.contains("hunter2") && !msg.contains("/usr/bin"),
+        "only the program's name reaches the polkit message: {msg}"
     );
 }
 

@@ -50,15 +50,15 @@ pub struct Diff {
 /// Byte cap on the credential prompt. The dialog shows one line and cuts the
 /// middle out of a longer one.
 pub const MAX_PROMPT_BYTES: usize = 160;
-/// How many new or changed apps the prompt names, and how much of each name.
+/// How many new or changed apps the prompt names, and how much of each name or
+/// program word.
 const PROMPT_NAMES: usize = 2;
 const PROMPT_NAME_CHARS: usize = 16;
 
-/// One app name for the prompt: cut short, then quoted and escaped. `$` is
-/// escaped too, because polkit expands `$(key)` in a message, and `<` and `&`,
-/// because an agent may read markup.
-fn prompt_name(e: &Entry) -> String {
-    let full = name(e);
+/// A name or program word for the prompt: cut short, then quoted and escaped.
+/// `$` is escaped too, because polkit expands `$(key)` in a message, and `<`
+/// and `&`, because an agent may read markup.
+fn prompt_word(full: &str) -> String {
     let mut short: String = full.chars().take(PROMPT_NAME_CHARS).collect();
     if short.len() < full.len() {
         short.push_str("...");
@@ -67,15 +67,58 @@ fn prompt_name(e: &Entry) -> String {
         .replace('$', "\\x24")
         .replace('<', "\\x3c")
         .replace('&', "\\x26");
-    // Escapes can make a short name long; such a name is not worth reading.
+    // Escapes can make a short word long; such a word is not worth reading.
     if quoted.len() > 2 * PROMPT_NAME_CHARS {
         return "\"?\"".to_owned();
     }
     quoted
 }
 
+fn prompt_name(e: &Entry) -> String {
+    prompt_word(name(e))
+}
+
+/// The program a pin runs at login: the last path part of the signed argv's
+/// first word.
+fn prompt_program(e: &Entry) -> String {
+    let argv0 = relaunch_desktop::split_canonical_exec(&e.exec)
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    prompt_word(argv0.rsplit('/').next().unwrap_or_default())
+}
+
+/// One new or changed app on the prompt line: its name (or `"?"` when names
+/// are cut to fit), then the program it will run if that is new, and whether
+/// its folder changed.
+fn runs_new_program(a: &App<'_>) -> bool {
+    a.mark == Mark::New || a.changes.contains(&"command")
+}
+
+fn prompt_app(a: &App<'_>, named: bool) -> String {
+    let mut parts = Vec::new();
+    if runs_new_program(a) {
+        parts.push(format!("command: {}", prompt_program(a.entry)));
+    }
+    if a.changes.contains(&"folder") {
+        parts.push("folder".to_owned());
+    }
+    let n = if named {
+        prompt_name(a.entry)
+    } else {
+        "\"?\"".to_owned()
+    };
+    if parts.is_empty() {
+        n
+    } else {
+        format!("{n} ({})", parts.join(", "))
+    }
+}
+
 /// The credential prompt. The check code comes first, so nothing in a name can
-/// stand in for it. A changed app says whether its command or folder changed.
+/// stand in for it. A new app, or one whose command changed, shows the program
+/// it will run; those apps come first, names are cut before programs, and
+/// apps before counts.
 fn prompt(code: &str, opens: &[App<'_>], stops: usize, delays_changed: bool) -> String {
     let plural = if opens.len() == 1 { "" } else { "s" };
     let mut out = format!(
@@ -88,34 +131,28 @@ fn prompt(code: &str, opens: &[App<'_>], stops: usize, delays_changed: bool) -> 
     if delays_changed {
         out.push_str(", new delays");
     }
-    let touched: Vec<&App<'_>> = opens.iter().filter(|a| a.mark != Mark::Same).collect();
+    let mut touched: Vec<&App<'_>> = opens.iter().filter(|a| a.mark != Mark::Same).collect();
     if touched.is_empty() {
         return out;
     }
-    // The counts always show; names go, last first, until the line fits.
+    touched.sort_by_key(|a| !runs_new_program(a));
     for shown in (1..=touched.len().min(PROMPT_NAMES)).rev() {
-        let names: Vec<String> = touched
-            .iter()
-            .take(shown)
-            .map(|a| {
-                let n = prompt_name(a.entry);
-                let runs: Vec<&str> = ["command", "folder"]
-                    .into_iter()
-                    .filter(|c| a.changes.contains(c))
-                    .collect();
-                if runs.is_empty() {
-                    n
-                } else {
-                    format!("{n} ({})", runs.join(", "))
-                }
-            })
-            .collect();
-        let mut line = format!("{out}; new or changed: {}", names.join(", "));
-        if touched.len() > shown {
-            let _ = write!(line, " and {} more", touched.len() - shown);
-        }
-        if line.len() <= MAX_PROMPT_BYTES {
-            return line;
+        for named in [true, false] {
+            let apps: Vec<String> = touched
+                .iter()
+                .take(shown)
+                .map(|a| prompt_app(a, named))
+                .collect();
+            if !named && apps.iter().all(|a| a == "\"?\"") {
+                continue;
+            }
+            let mut line = format!("{out}; new or changed: {}", apps.join(", "));
+            if touched.len() > shown {
+                let _ = write!(line, " and {} more", touched.len() - shown);
+            }
+            if line.len() <= MAX_PROMPT_BYTES {
+                return line;
+            }
         }
     }
     let _ = write!(out, "; {} new or changed", touched.len());

@@ -236,11 +236,7 @@ fn the_summary_names_every_app_that_will_open_by_label_and_workspace() {
     );
     assert_eq!(
         d.prompt,
-        "Relaunch deadbeef: opens 3 apps at login, stops 2; new or changed: \"chat.example\", \"Proton Pass\" (command)"
-    );
-    assert!(
-        !d.prompt.contains("something-else"),
-        "no exec in the prompt"
+        "Relaunch deadbeef: opens 3 apps at login, stops 2; new or changed: \"chat.example\" (command: \"run-chat.example\"), \"Proton Pass\" (command: \"something-else\")"
     );
     assert!(
         d.rendered.contains("exec=\"something-else\""),
@@ -292,7 +288,7 @@ fn a_name_cannot_break_the_prompt() {
     let p = one("$(polkit.msg)");
     assert!(!p.contains('$'), "{p}");
     let p = one("a\" b\nc");
-    assert!(!p.contains('\n') && p.matches('"').count() == 2, "{p}");
+    assert!(!p.contains('\n') && p.matches('"').count() == 4, "{p}");
     // The longest prompt: every part present, both names at their cap.
     let mut base = cfg((0..64).map(|i| app(&format!("o{i}"), "O", 1)).collect());
     base.pre_launch_ms = 9;
@@ -413,8 +409,11 @@ fn the_summary_lists_a_change_to_an_app_that_does_not_open() {
 }
 
 #[test]
-fn the_prompt_says_whether_a_changed_app_runs_another_command_or_folder() {
-    let was = app("relauncher-a", "Editor", 1);
+fn the_prompt_shows_the_program_a_new_or_changed_app_will_run() {
+    let was = Entry {
+        exec: "/usr/bin/firefox --new-window".into(),
+        ..app("relauncher-a", "Editor", 1)
+    };
     let prompt_for = |change: fn(&mut Entry)| {
         let mut now = was.clone();
         change(&mut now);
@@ -427,19 +426,61 @@ fn the_prompt_says_whether_a_changed_app_runs_another_command_or_folder() {
             .map(|(_, t)| t.to_owned())
     };
     assert_eq!(
+        tail(prompt_for(
+            |e| e.exec = "/opt/evil/firefox-esr --new-window".into()
+        ))
+        .as_deref(),
+        Some("\"Editor\" (command: \"firefox-esr\")")
+    );
+    assert_eq!(
+        tail(prompt_for(|e| e.exec = "/usr/bin/firefox --private".into())).as_deref(),
+        Some("\"Editor\" (command: \"firefox\")")
+    );
+    assert_eq!(
         tail(prompt_for(|e| e.cwd = Some("/tmp".into()))).as_deref(),
         Some("\"Editor\" (folder)")
     );
     assert_eq!(
         tail(prompt_for(|e| {
-            e.exec.push('x');
+            e.exec = "a\\ b\\\\c/run\\ me x".into();
             e.cwd = Some("/tmp".into());
         }))
         .as_deref(),
-        Some("\"Editor\" (command, folder)")
+        Some("\"Editor\" (command: \"run me\", folder)")
     );
     assert_eq!(
         tail(prompt_for(|e| e.workspace = 2)).as_deref(),
         Some("\"Editor\"")
+    );
+    let new = compute(&cfg(vec![]), &cfg(vec![was.clone()]), "c")
+        .unwrap()
+        .prompt;
+    assert_eq!(
+        tail(new).as_deref(),
+        Some("\"Editor\" (command: \"firefox\")")
+    );
+}
+
+#[test]
+fn names_are_cut_before_programs() {
+    let long = |i: usize| Entry {
+        label: format!("$$$$$$${i}"),
+        exec: "/usr/bin/&&&&&&&p --x".into(),
+        ..app(&format!("o{i:03}"), "", 1)
+    };
+    let mut base = cfg((0..256).map(|i| app(&format!("o{i:03}"), "O", 1)).collect());
+    base.pre_launch_ms = 9;
+    let mut new: Vec<Entry> = (0..256).map(|i| app(&format!("o{i:03}"), "O", 1)).collect();
+    for (i, e) in new.iter_mut().enumerate().take(64) {
+        *e = long(i);
+    }
+    let p = compute(&base, &cfg(new), "0123-4567-89ab-cdef")
+        .unwrap()
+        .prompt;
+    assert!(p.len() <= MAX_PROMPT_BYTES, "{} {p}", p.len());
+    assert!(p.contains("opens 256 apps at login, new delays"), "{p}");
+    assert!(
+        p.contains("new or changed: \"?\" (command: \"\\x26\\x26\\x26\\x26\\x26\\x26\\x26p\")"),
+        "{p}"
     );
 }
