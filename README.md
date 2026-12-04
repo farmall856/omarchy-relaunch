@@ -431,9 +431,15 @@ Or from a terminal:
 relaunch uninstall --yes
 ```
 
-If the package was removed first, the same command still removes your files
-and the line in `hyprland.lua`. Each other user who set up Relaunch keeps their
-own files and that line until they run it too. Without the package, the line
+If the package was removed first, `relaunch` went with it; the copy in the
+plugin folder still removes your files and the line in `hyprland.lua`:
+
+```sh
+~/.config/omarchy/plugins/io.github.laytonf.relaunch/relaunch uninstall --yes
+```
+
+Each other user who set up Relaunch keeps their own files and that line until
+they run it too. Without the package, the line
 does nothing.
 
 `omarchy plugin remove io.github.laytonf.relaunch --yes` removes only the

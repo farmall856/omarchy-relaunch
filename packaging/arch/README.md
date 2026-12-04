@@ -59,6 +59,7 @@ Verify an install:
     /usr/lib/omarchy-relaunch/relaunch list   # the engine runs (no pins yet)
 
 Remove (this also deletes every user's signing key, in
-`/var/lib/omarchy-relaunch`; run `relaunch uninstall --yes` as each user first):
+`/var/lib/omarchy-relaunch`; run `relaunch uninstall --yes` as each user first,
+or afterwards `~/.config/omarchy/plugins/io.github.laytonf.relaunch/relaunch uninstall --yes`):
 
     sudo pacman -Rns omarchy-relaunch

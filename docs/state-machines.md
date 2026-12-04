@@ -175,4 +175,9 @@ Panel: remove the user's part (engine `uninstall --yes --json`: purge the key
 through relaunchctl, then the login line, config dir and plugin dir), then
 offer the package. Package `post_remove` deletes `/var/lib/omarchy-relaunch`.
 The plugin's `relaunch` shim runs the engine when it is installed, and on its
-own performs a teardown that needs no engine. **Open:** B1 and B2.
+own performs a teardown that needs no engine, for `uninstall --yes` and for
+the panel's `uninstall --yes --json` (one JSON reply, then the plugin folder
+two seconds later, as the engine does). It removes nothing while the key
+store holds this user's key. Tested end to end in `tests/install-test.sh`; it
+is one process running a fixed sequence, with nothing to interleave, so it
+has no TLA+ model. **Open:** B6.

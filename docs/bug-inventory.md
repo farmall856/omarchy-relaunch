@@ -3,8 +3,8 @@
 Found on 2026-12-03 by the property tests (`core/proptests`), the
 state-machine inventory (`docs/state-machines.md`) and the TLA+ models
 (`docs/tla/`). Each reproduction asserts the correct behaviour. While a
-finding is open it is kept out of the gate (Rust `#[ignore]`, or
-`tests/findings.sh`); its fix moves it into the normal suite. Fixed: B2, B3.
+finding is open it is kept out of the gate (Rust `#[ignore]`); its fix moves
+it into the normal suite. Fixed: B1, B2, B3.
 
 Severity: **high** = signs, deletes or launches the wrong thing; **medium** =
 leaves the desktop or the user's files wrong in a way they would notice;
@@ -14,7 +14,7 @@ the current code.
 
 | # | Severity | Finding | Reproduction |
 |---|---|---|---|
-| B1 | medium | Removal after the package is gone fails for a marketplace install | `tests/findings.sh` (B1a, B1b) |
+| B1 | medium | **Fixed.** Removal after the package is gone fails for a marketplace install | `tests/install-test.sh` (the shim section) |
 | B2 | medium | **Fixed.** A first word shaped like `NAME=/path` makes bash run the second word | `core/proptests/tests/shell.rs` `exec_from_argv_runs_a_program_named_like_an_assignment`, `bash_runs_the_first_word_even_when_it_looks_like_an_assignment` |
 | B3 | medium | **Fixed.** An unreadable first window list at boot lets a window open before boot be moved | `relaunch-anchor` `boot::tests::a_window_open_before_boot_is_never_taken_when_the_first_read_fails` |
 | B4 | low | `skip-once` outlives a boot that did not run, and a failed removal of it is ignored | `boot::tests::skip_once_is_spent_by_the_next_boot_even_one_that_launches_nothing` |
@@ -35,6 +35,14 @@ without the engine, tears down only on the exact arguments
 `uninstall --yes`, so it exits 127 and leaves everything (B1a). What stays:
 `~/.config/omarchy-relaunch`, the plugin folder and the login line (which
 does nothing without the package). No key or system file is affected.
+
+**Fix:** the shim, without the engine, also answers the panel's
+`uninstall --yes --json`: the same teardown, one JSON reply as the engine
+gives, and the plugin folder removed two seconds later so the panel can read
+the reply. The package's removal message and the README now give the
+plugin's own copy, `~/.config/omarchy/plugins/io.github.laytonf.relaunch/relaunch uninstall --yes`,
+which is there for every install; the test runs that line as printed, on a
+PATH without `relaunch`.
 
 ## B2: an assignment-shaped program word (medium)
 

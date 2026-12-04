@@ -30,7 +30,7 @@ post_remove() {
   cat <<'EOF'
 ==> Relaunch's signing keys (/var/lib/omarchy-relaunch) are deleted.
     Each user who still has Relaunch can remove the rest of it with:
-        relaunch uninstall --yes
+        ~/.config/omarchy/plugins/io.github.laytonf.relaunch/relaunch uninstall --yes
     The line it leaves in a hyprland.lua does nothing without this package.
 EOF
 }

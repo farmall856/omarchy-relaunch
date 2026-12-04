@@ -161,9 +161,47 @@ printf '%s\n' '-- omarchy-relaunch' 'dofile("/x/omarchy-relaunch/relaunch.lua") 
 { cat "$SH/before"; grep "^  'local _rl" "$ROOT/relaunch" | sed "s/^  '//; s/'\$//"; } >"$SH/h/dots/h.lua"
 shim uninstall --yes >/dev/null
 cmp -s "$SH/before" "$SH/h/dots/h.lua" || fail "the shim must remove exactly Relaunch's lines: $(cat "$SH/h/dots/h.lua")"
+# A marketplace install once the package is gone: the plugin's copy is the
+# only one, and nothing named relaunch is on PATH.
+marketplace() {
+  shim_home '-- mine\n'
+  mv "$SH/h/.local/bin/relaunch" "$SH/h/.config/omarchy/plugins/io.github.laytonf.relaunch/relaunch"
+}
+plugin_shim() { env -i HOME="$SH/h" PATH=/usr/bin:/bin "$SH/h/.config/omarchy/plugins/io.github.laytonf.relaunch/relaunch" "$@"; }
+gone_within() { # gone_within <path> <seconds>
+  local i
+  for ((i = 0; i < $2 * 10; i++)); do [[ -e "$1" ]] || return 0; sleep 0.1; done
+  return 1
+}
+# The panel's removal: one JSON reply, and the plugin folder goes after it.
+marketplace
+out="$(plugin_shim uninstall --yes --json)" || fail "the panel's uninstall without the engine failed: $out"
+[[ "$out" == '{"ok":true,"uninstalled":true}' ]] || fail "the panel's uninstall must answer as the engine does: $out"
+[[ ! -e "$SH/h/.config/omarchy-relaunch" ]] || fail "the panel's uninstall left the config"
+cmp -s "$SH/before" "$SH/h/dots/h.lua" || fail "the panel's uninstall did not restore hyprland.lua"
+gone_within "$SH/h/.config/omarchy/plugins/io.github.laytonf.relaunch" 30 || fail "the plugin folder was not removed after the reply"
+marketplace; mkdir -p "$SH/state/$UID"
+rc=0; out="$(plugin_shim uninstall --yes --json 2>/dev/null)" || rc=$?
+[[ "$rc" == 1 ]] || fail "a refused JSON uninstall must exit 1, not $rc"
+python3 -I -c 'import json,sys; r=json.loads(sys.argv[1]); assert r["ok"] is False and "sudo rm -rf" in r["error"], r' "$out" \
+  || fail "a refused JSON uninstall must be one JSON error saying how to delete the key: $out"
+[[ -d "$SH/h/.config/omarchy-relaunch" && -d "$SH/h/.config/omarchy/plugins/io.github.laytonf.relaunch" ]] || fail "a refused JSON uninstall must remove nothing"
+isolated_rm "$SH/state"
+# The command the package prints on removal, and the README gives, run as
+# written on a PATH without relaunch.
+cmd="$(grep -A1 'remove the rest of it with:' "$ROOT/packaging/arch/omarchy-relaunch.install" | tail -1 | sed 's/^ *//')"
+grep -qxF "$cmd" "$ROOT/README.md" || fail "README must give the same removal command as the package: $cmd"
+mkdir -p "$SH/path"
+for f in /usr/bin/*; do
+  case "${f##*/}" in relaunch*) ;; *) ln -s "$f" "$SH/path/${f##*/}" ;; esac
+done
+marketplace
+out="$(env -i HOME="$SH/h" PATH="$SH/path" bash -c "$cmd")" || fail "the printed removal command failed: $cmd"
+[[ "$out" == 'Relaunch removed.' && ! -e "$SH/h/.config/omarchy-relaunch" && ! -e "$SH/h/.config/omarchy/plugins/io.github.laytonf.relaunch" ]] \
+  || fail "the printed removal command did not remove Relaunch: $out"
 shim_home '-- mine\n'; printf '#!/bin/sh\necho "engine $*"\n' >"$SH/engine"; chmod +x "$SH/engine"
 [[ "$(shim uninstall --yes)" == 'engine uninstall --yes' && -d "$SH/h/.config/omarchy-relaunch" ]] || fail "an installed engine must do the uninstall"
 isolated_rm "$SH"
-printf '    shim: without the engine, uninstall restores hyprland.lua and removes the files of this user\n'
+printf '    shim: without the engine, uninstall (and the panel'"'"'s, and the printed command) restores hyprland.lua and removes the files of this user\n'
 
 printf 'ok %s\n' "$(basename "$0")"

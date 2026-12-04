@@ -58,7 +58,7 @@ isolate "$GATE_ROOT"
 trap isolate_cleanup EXIT
 
 # Shell that must stay shellcheck-clean.
-SHELLCHECK_STRICT=(relaunch bin/gate tests/tla.sh docs/tla/gen-cfgs.sh install.sh git-init.sh tests/gate.sh tests/check-notices.sh tests/check-docs.sh tests/capture-test.sh tests/hooks-test.sh tests/install-test.sh tests/anchor-lua-test.sh tests/live-list.sh tests/differential.sh tests/differential/world.sh tests/restore-parity.sh tests/pkgbuild-test.sh packaging/boot-tools.sh packaging/pin-release.sh tests/boot-tools-test.sh tests/isolate-test.sh tests/lib/isolate.sh tests/findings.sh tests/mutants-shell.sh)
+SHELLCHECK_STRICT=(relaunch bin/gate tests/tla.sh docs/tla/gen-cfgs.sh install.sh git-init.sh tests/gate.sh tests/check-notices.sh tests/check-docs.sh tests/capture-test.sh tests/hooks-test.sh tests/install-test.sh tests/anchor-lua-test.sh tests/live-list.sh tests/differential.sh tests/differential/world.sh tests/restore-parity.sh tests/pkgbuild-test.sh packaging/boot-tools.sh packaging/pin-release.sh tests/boot-tools-test.sh tests/isolate-test.sh tests/lib/isolate.sh tests/mutants-shell.sh)
 # Reported, not enforced (see header).
 SHELLCHECK_REPORT=(tests/oracle/relaunch tests/relaunch-test.sh)
 

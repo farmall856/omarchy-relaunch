@@ -103,7 +103,6 @@ bin/gate                             # tests/gate.sh, TLC (docs/tla), mutants on
 (cd core && cargo test --workspace)
 (cd core/proptests && cargo test)      # property tests; PROPTEST_CASES=N for a deep run
 node --test tests/*.test.js
-tests/findings.sh                    # open bugs (docs/bug-inventory.md); fails until fixed
 omarchy plugin validate .
 ./install.sh                         # the plugin and the login line; needs the package
 ```
