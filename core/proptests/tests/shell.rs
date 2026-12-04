@@ -74,7 +74,7 @@ proptest! {
     ) {
         let first = argv.first().unwrap().clone();
         prop_assume!(!first.is_empty() && !first.starts_with('-') && !is_wrapper_cmd(&first));
-        // Finding: `NAME=/path` (see the ignored test below).
+        // B2 (docs/bug-inventory.md): `NAME=/path`, the ignored test below.
         prop_assume!(!is_assignment(&first));
         let mode = if names_shell_syntax(&first) { Mode::Direct } else { Mode::Shell };
         let exec = Exec::from_argv(&argv).into_string();
@@ -118,7 +118,7 @@ proptest! {
 /// reads it as an assignment, so the NEXT word runs instead. Shrunk from
 /// `the_program_of_exec_from_argv_is_its_first_word` (argv = ["a=/"]).
 #[test]
-#[ignore = "finding: Exec::from_argv runs argv[1] when argv[0] is NAME=/path"]
+#[ignore = "B2 in docs/bug-inventory.md: Exec::from_argv runs argv[1] when argv[0] is NAME=/path"]
 fn exec_from_argv_runs_a_program_named_like_an_assignment() {
     let argv = ["a=/x", "printf", "%s", "ran-the-second-word"];
     let exec = Exec::from_argv(&argv).into_string();

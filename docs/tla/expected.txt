@@ -16,3 +16,21 @@ RelaunchAuthority_Reachable_SecondCommit.cfg violates Reachable_SecondCommit
 RelaunchAuthority_Reachable_StalePurgeRecord.cfg violates Reachable_StalePurgeRecord
 RelaunchAuthority_Reachable_StaleRefused.cfg violates Reachable_StaleRefused
 RelaunchAuthority_Safety.cfg pass
+# Model 1: the panel's change pipeline, prepare to install (RelaunchTxnFixed).
+# NoRecoveryAfterCrash is a sanity witness (Restore recovers); _noT1 is the
+# documented residual race with the T1 timing assumption removed.
+RelaunchTxnFixed_CommittedIsInstalled.cfg pass
+RelaunchTxnFixed_GenMonotone.cfg pass
+RelaunchTxnFixed_InstalledMatchesCommitted.cfg pass
+RelaunchTxnFixed_InstalledNeverAhead.cfg pass
+RelaunchTxnFixed_LossOnlyByRestore.cfg pass
+RelaunchTxnFixed_LossOnlyByRestore_noT1.cfg violates LossOnlyByRestore
+RelaunchTxnFixed_NoLostUpdate.cfg pass
+RelaunchTxnFixed_NoRecoveryAfterCrash.cfg violates NoRecoveryAfterCrash
+RelaunchTxnFixed_NoSignAfterCancel.cfg pass
+RelaunchTxnFixed_OneTxn.cfg pass
+# The same pipeline before fix/txn-races: the mutant each fix's invariant must catch.
+RelaunchTxn_InstalledMatchesCommitted.cfg violates InstalledMatchesCommitted
+RelaunchTxn_NoLostUpdate.cfg violates NoLostUpdate
+RelaunchTxn_NoSignAfterCancel.cfg violates NoSignAfterCancel
+RelaunchTxn_Sanity.cfg pass

@@ -1,0 +1,94 @@
+# Bug inventory
+
+Found on 2026-12-03 by the property tests (`core/proptests`), the
+state-machine inventory (`docs/state-machines.md`) and the TLA+ models
+(`docs/tla/`). **None is fixed.** Each reproduction asserts the correct
+behaviour and is kept out of the gate (Rust `#[ignore]`, or
+`tests/findings.sh`) until its fix lands; then it joins the normal suite.
+
+Severity: **high** = signs, deletes or launches the wrong thing; **medium** =
+leaves the desktop or the user's files wrong in a way they would notice;
+**low** = a wrong message or a needed retry. Nothing here is high: the TLA+
+models of the signing authority and the panel pipeline found no violation in
+the current code.
+
+| # | Severity | Finding | Reproduction |
+|---|---|---|---|
+| B1 | medium | Removal after the package is gone fails for a marketplace install | `tests/findings.sh` (B1a, B1b) |
+| B2 | medium | A first word shaped like `NAME=/path` makes bash run the second word | `core/proptests/tests/shell.rs` `exec_from_argv_runs_a_program_named_like_an_assignment` |
+| B3 | medium | An unreadable first window list at boot lets a window open before boot be moved | `relaunch-anchor` `boot::tests::a_window_open_before_boot_is_never_taken_when_the_first_read_fails` |
+| B4 | low | `skip-once` outlives a boot that did not run, and a failed removal of it is ignored | `boot::tests::skip_once_is_spent_by_the_next_boot_even_one_that_launches_nothing` |
+| B5 | low | A launcher's canonical `Exec` can carry a control character | `core/proptests/tests/desktop.rs` `a_launcher_canonical_exec_has_no_control_characters` |
+| B6 | low | A purge the user declined is reported as a failure, with advice to retry | observed on this laptop on 2026-12-03 |
+| B7 | low | relaunchd can idle-exit while a call is still resolving its caller | code reading only |
+
+## B1: removal after the package is gone (medium)
+
+README ("If the package was removed first, the same command still removes
+your files") and the package's `post_remove` text both say
+`relaunch uninstall --yes`. For a marketplace install, nothing puts
+`relaunch` on PATH (only `install.sh` does), and `/usr/bin/relaunch` left
+with the package, so the command is not found (B1b, exit 127). The panel's
+own removal calls the plugin's shim with `uninstall --yes --json`; the shim,
+without the engine, tears down only on the exact arguments
+`uninstall --yes`, so it exits 127 and leaves everything (B1a). What stays:
+`~/.config/omarchy-relaunch`, the plugin folder and the login line (which
+does nothing without the package). No key or system file is affected.
+
+## B2: an assignment-shaped program word (medium)
+
+`Exec::from_argv(["a=/x", "printf", "%s", "ran-the-second-word"])` stores
+`a=/x printf %s ran-the-second-word`; boot runs it through `bash -c`, which
+reads `a=/x` as an assignment and runs `printf`. `names_shell_syntax`
+(`relaunch-shell/src/shell.rs`) treats any word containing `/` as a path, but
+bash takes `NAME=value` as an assignment whatever the value holds.
+Reaching it needs a process whose `argv[0]` is shaped like that; the review
+shows the stored command before it is signed.
+
+## B3: boot moves a window that was already open (medium)
+
+`boot::run` collects the windows present before launching with
+`host.windows().unwrap_or_default()`. If that first `hyprctl clients` read
+fails, the set is empty, and a window of the same class that was open before
+boot is taken as the launched one and moved: the reproduction moves `0x100`
+from workspace 9 to 2.
+
+## B4: skip-once outlives a boot that did not run (low)
+
+The flag is checked after verification and after the `disabled` flag, so a
+boot that is unverified or disabled keeps it, and the next good boot is
+skipped. Its removal error is ignored, so a flag that cannot be removed
+skips every boot while the record says "consumed". Whether an unverified
+boot should spend the flag is a design question; the ignored error is not.
+
+## B5: a control character in a canonical Exec (low)
+
+`argv=["\u{7f}"]` yields a canonical `Exec` containing a raw DEL. Signed
+fields must be printable, so such a launcher is refused later rather than
+signed; the finding is that the refusal comes late and unexplained.
+
+## B6: a declined purge is called a failure (low)
+
+When the user declines the purge prompt, relaunchctl prints "It was not
+approved, so nothing was changed." and exits 1, the same status as a real
+failure; `uninstall` then reports "relaunchctl purge failed; nothing was
+removed (retry; keep the boot tools installed until this succeeds)".
+
+## B7: idle exit can drop a starting call (low)
+
+The in-flight guard (`Busy`) is taken in `run_blocking`, after `caller()` has
+made its own D-Bus calls. A call that arrives at the 30 s idle tick, after 30 s
+with nothing finished, can be dropped when the process exits; D-Bus activation
+starts a new relaunchd for the next call, so the client sees one error.
+
+## Not bugs
+
+- **S5** Merge or edit after a concurrent Reduce: the decided limit
+  (decision 2).
+- **S6** Freshness across a purge and re-enrolment: relaunchd checks the
+  enrollment id with the generation (`docs/state-machines.md` §1).
+- **P2** A change authorized after a purge enrols a new key: that is how a
+  first enrolment works; the purge itself makes any pending change stale
+  (`NoPurgeAfterWatch`, `PendingIsLive`).
+- **S1, S10, S11, P3, P5–P10**: not reproduced; listed with
+  their machines in `docs/state-machines.md`.

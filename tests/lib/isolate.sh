@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Sourced by the gate and every harness before it touches the filesystem.
 #
-#   isolate <root>     HOME and the four XDG_*_HOME variables move under <root>,
+#   isolate <root>     HOME, the four XDG_*_HOME variables and TMPDIR move under <root>,
 #                      a fresh directory; the run stops if any still resolves
 #                      outside it, or if <root> holds the real home.
 #   isolated_rm <p>... rm -rf, refused for any path not strictly inside <root>.
@@ -38,7 +38,9 @@ isolate() {
   export HOME="$root/home" XDG_CONFIG_HOME="$root/home/.config" XDG_DATA_HOME="$root/home/.local/share" \
     XDG_STATE_HOME="$root/home/.local/state" XDG_CACHE_HOME="$root/home/.cache"
   isolate_check
-  mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME"
+  mkdir -p "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$root/tmp"
+  # What a step leaves in a temp file goes with the root.
+  export TMPDIR="$root/tmp"
 }
 
 isolate_check() { # every variable resolves inside ISOLATE_ROOT

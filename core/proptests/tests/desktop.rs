@@ -147,7 +147,7 @@ proptest! {
     #![proptest_config(cases(256))]
 
     #[test]
-    #[ignore = "finding: a canonical exec can carry a control character"]
+    #[ignore = "B5 in docs/bug-inventory.md: a canonical exec can carry a control character"]
     fn a_launcher_canonical_exec_has_no_control_characters(
         argv in prop::collection::vec(argv_word(12), 1..5)
     ) {

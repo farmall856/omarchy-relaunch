@@ -452,6 +452,8 @@ mod tests {
         /// The class each launched pid was launched for.
         launched: Vec<(u32, String)>,
         next_pid: u32,
+        /// Reads of the window list that fail before one succeeds.
+        blind_reads: usize,
     }
 
     impl Fake {
@@ -484,6 +486,10 @@ mod tests {
 
     impl Host for Fake {
         fn windows(&mut self) -> Option<Vec<Window>> {
+            if self.blind_reads > 0 {
+                self.blind_reads -= 1;
+                return None;
+            }
             let (ready, later): (Vec<_>, Vec<_>) =
                 self.queued.drain(..).partition(|(n, _)| *n == 0);
             self.queued = later.into_iter().map(|(n, w)| (n - 1, w)).collect();
@@ -924,6 +930,43 @@ mod tests {
             &mut host,
         );
         assert_eq!(outcomes(&r), [("no-show", None)]);
+    }
+
+    #[test]
+    #[ignore = "B3 in docs/bug-inventory.md: not fixed yet"]
+    fn a_window_open_before_boot_is_never_taken_when_the_first_read_fails() {
+        let mut host = Fake::new().existing("foot", 9);
+        host.blind_reads = 1;
+        host.never = vec!["foot".into()];
+        let r = go(
+            "blind",
+            doc(0, 0, vec![entry(1, "foot", "foot", 2)]),
+            &mut host,
+        );
+        assert!(
+            !host.events.iter().any(|e| e.starts_with("move 0x100")),
+            "{:?} {:?}",
+            host.events,
+            outcomes(&r)
+        );
+    }
+
+    #[test]
+    #[ignore = "B4 in docs/bug-inventory.md: not fixed yet"]
+    fn skip_once_is_spent_by_the_next_boot_even_one_that_launches_nothing() {
+        let d = dir("skip-unverified");
+        std::fs::write(d.join(paths::SKIP_ONCE_FLAG), "").unwrap();
+        let mut host = Fake::new();
+        let first = run(&d, Err("bad signature".into()), &mut host, FAST);
+        let second = run(
+            &d,
+            Ok(doc(0, 0, vec![entry(1, "foot", "foot", 2)])),
+            &mut host,
+            FAST,
+        );
+        let _ = std::fs::remove_dir_all(&d);
+        assert_eq!(first.outcome, "unverified");
+        assert_ne!(second.outcome, "skipped");
     }
 
     #[test]

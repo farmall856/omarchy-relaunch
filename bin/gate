@@ -46,6 +46,9 @@ else
     [[ "$got" == "$MUTANTS_VERSION" ]] || { printf 'cargo-mutants is %s; the gate pins %s\n' "$got" "$MUTANTS_VERSION" >&2; exit 1; }
     printf '    since %s (%s), cargo-mutants %s\n' "$base" "${mb:0:9}" "$got"
     # The copies and their targets are large: on disk, not in the tmpfs.
+    # cargo-mutants copies core/ alone into TMPDIR; relaunchd's packaging test
+    # reads ../packaging from there, so it is linked beside the copy.
+    ln -s "$ROOT/packaging" "$out/tmp/packaging"
     rc=0
     (cd "$ROOT/core" && TMPDIR="$out/tmp" nice -n 10 "$mutants" mutants --in-diff "$out/changes.diff" \
       --jobs "${GATE_MUTANTS_JOBS:-3}" --output "$out" --no-shuffle) >"$out/run.log" 2>&1 || rc=$?

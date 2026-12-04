@@ -80,11 +80,11 @@ refused "isolated_rm before isolate" "isolated_rm before isolate" bash -c '. "$1
 # shim's own teardown then stays inside the root
 mkdir -p "$W/r3"
 got="$(env HOME="$REAL" XDG_CONFIG_HOME="$REAL/.config" bash -c \
-  '. "$1"; isolate "$2"; printf "%s\n" "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME"' \
+  '. "$1"; isolate "$2"; printf "%s\n" "$HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$TMPDIR"' \
   _ "$LIB" "$W/r3")"
 r3="$(realpath -e "$W/r3")"
 while IFS= read -r p; do [[ "$p" == "$r3"/* ]] || fail "isolate left $p outside $r3"; done <<<"$got"
-[[ "$(wc -l <<<"$got")" == 5 ]] || fail "isolate set: $got"
+[[ "$(wc -l <<<"$got")" == 6 ]] || fail "isolate set: $got"
 
 mkdir -p "$W/r4"
 sed -e 's|^ENGINE=/usr/lib/omarchy-relaunch/relaunch$|ENGINE=/nonexistent/relaunch-isolate-test|' \

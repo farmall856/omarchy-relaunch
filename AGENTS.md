@@ -98,16 +98,21 @@ or nothing.
 ## Build, test, install
 
 ```bash
+bin/gate                             # tests/gate.sh, TLC (docs/tla), mutants on changed Rust
 ./tests/gate.sh                      # everything below and more; must end "gate: ok"
 (cd core && cargo test --workspace)
 (cd core/proptests && cargo test)      # property tests; PROPTEST_CASES=N for a deep run
 node --test tests/*.test.js
+tests/findings.sh                    # open bugs (docs/bug-inventory.md); fails until fixed
 omarchy plugin validate .
 ./install.sh                         # the plugin and the login line; needs the package
 ```
 
-The gate also checks that the live key store did not change. Never point a
-test at the installed service or the live key.
+The gate also checks that the live key store and config dir did not change.
+Never point a test at the installed service or the live key. Every harness
+sources `tests/lib/isolate.sh` first: HOME, the four XDG_*_HOME and TMPDIR in a
+temp root, and `isolated_rm` for every deletion. State machines and their
+specs: `docs/state-machines.md`.
 
 `omarchy plugin add https://github.com/farmall856/omarchy-relaunch.git --enable`
 is the supported install. The panel then installs the boot tools package.
