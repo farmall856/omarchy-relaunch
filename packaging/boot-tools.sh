@@ -123,6 +123,8 @@ name="$1" size="$2" sum="$3"
 shift 3
 [[ "$name" =~ ^omarchy-relaunch-[0-9][0-9.]*-[1-9][0-9]*-x86_64\.pkg\.tar\.zst$ && "$size" =~ ^[1-9][0-9]{0,9}$ && "$sum" =~ ^[0-9a-f]{64}$ ]] \
   || { echo "boot-tools: the pin values are not valid: nothing was installed" >&2; exit 1; }
+{ : </dev/tty; } 2>/dev/null \
+  || { echo "boot-tools: pacman needs a terminal to ask its questions: nothing was installed" >&2; exit 1; }
 umask 077
 dir="$(mktemp -d "${TMPDIR:?}/relaunch-boot-tools.XXXXXX")"
 trap '"'"'rm -rf -- "$dir"'"'"' EXIT

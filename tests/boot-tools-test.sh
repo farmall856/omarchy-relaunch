@@ -20,7 +20,7 @@ stub curl 'out=""; while (($#)); do [[ "$1" == -o ]] && { out="$2"; shift; }; u=
 printf "curl %s\n" "$u" >>"$LOG"; cp "$ASSET" "$out"'
 # sudo: logs the command on one line, then runs it unprivileged, with the
 # fixed TMPDIR=/run pointed at a sandbox folder and pacman answering from
-# /dev/null. SWAP stands for another process of the user's acting after the
+# /dev/null (with NOTTY, at a path that does not exist). SWAP stands for another process of the user's acting after the
 # check, on the file sudo was handed as stdin: "bytes" rewrites it in place,
 # same size; "grow" appends to it in place; "relink" replaces it with a symlink
 # to other bytes (stdin still holds the checked file).
@@ -29,7 +29,7 @@ args=()
 for a in "$@"; do
   [[ "$a" == TMPDIR=/run ]] && a="TMPDIR=$ROOTTMP"
   [[ "$a" == PATH=* ]] && a="PATH=$PATH"
-  a="${a//\/dev\/tty//dev/null}"
+  if [[ -n "${NOTTY:-}" ]]; then a="${a//\/dev\/tty/$ROOTTMP/no-tty}"; else a="${a//\/dev\/tty//dev/null}"; fi
   args+=("$a")
   [[ "$a" == -i ]] && args+=("LOG=$LOG")
 done
@@ -79,7 +79,7 @@ t() {
   : >"$c/log"
   mkdir -p "$c/root"
   (cd "$c" && env PATH="$BIN:$PATH" LOG="$c/log" ASSET="$ASSET" XDG_RUNTIME_DIR="$c" \
-    INSTALLED="${INSTALLED:-}" MACHINE="${MACHINE:-}" GH="${GH:-}" SWAP="${SWAP:-}" ROOTTMP="$c/root" \
+    INSTALLED="${INSTALLED:-}" MACHINE="${MACHINE:-}" GH="${GH:-}" SWAP="${SWAP:-}" NOTTY="${NOTTY:-}" ROOTTMP="$c/root" \
     bash "$c/packaging/boot-tools.sh" "$@" >"$c/out" 2>&1) || status=$?
   local bad=""
   [[ "$status" == "$want" ]] || bad="exit $status, wanted $want"
@@ -112,6 +112,7 @@ t "pacman opens root's copy, not the downloaded file" 0 "^pacman -U --needed .*/
   - "$released" install
 SWAP=bytes t "a package replaced after the check installs nothing" 1 "changed after it was checked" "^pacman -U" "$released" install
 SWAP=grow t "a package grown after the check installs nothing" 1 "changed after it was checked" "^pacman -U" "$released" install
+NOTTY=1 t "with no terminal for pacman, it says so and installs nothing" 1 "pacman needs a terminal" "^pacman -U" "$released" install
 SWAP=relink t "a path relinked after the check still installs the checked bytes" 0 "^pacman -U .* sha=$SUM " - "$released" install
 t "the download is this repo's release for the pinned tag" 0 \
   "^curl https://github.com/farmall856/omarchy-relaunch/releases/download/v${VER%-*}/$FILE$" - "$released" update
@@ -154,7 +155,7 @@ eval "$(sed -n "/^ROOT_STEP='/,/'\$/p" "$ROOT/packaging/boot-tools.sh")"
 for bad in "$FILE|a[\$(touch $W/ran)]|$SUM" "$FILE|0|$SUM" "../$FILE|$SIZE|$SUM" "$FILE|$SIZE|${SUM}0"; do
   n=$((n + 1))
   IFS='|' read -r bn bs bsum <<<"$bad"
-  out="$(TMPDIR="$W" bash -c "$ROOT_STEP" boot-tools-root "$bn" "$bs" "$bsum" <"$ASSET" 2>&1)" && st=0 || st=$?
+  out="$(PATH="$BIN:$PATH" TMPDIR="$W" bash -c "$ROOT_STEP" boot-tools-root "$bn" "$bs" "$bsum" <"$ASSET" 2>&1)" && st=0 || st=$?
   if [[ "$st" != 1 || "$out" != *"pin values are not valid"* || -e "$W/ran" ]]; then
     printf 'FAIL root step refuses %s: exit %s: %s\n' "$bad" "$st" "$out"
     fail=1

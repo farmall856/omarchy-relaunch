@@ -75,7 +75,7 @@ fn prompt_name(e: &Entry) -> String {
 }
 
 /// The credential prompt. The check code comes first, so nothing in a name can
-/// stand in for it. A changed app whose command changed says so.
+/// stand in for it. A changed app says whether its command or folder changed.
 fn prompt(code: &str, opens: &[App<'_>], stops: usize, delays_changed: bool) -> String {
     let plural = if opens.len() == 1 { "" } else { "s" };
     let mut out = format!(
@@ -99,10 +99,14 @@ fn prompt(code: &str, opens: &[App<'_>], stops: usize, delays_changed: bool) -> 
             .take(shown)
             .map(|a| {
                 let n = prompt_name(a.entry);
-                if a.changes.contains(&"command") {
-                    format!("{n} (command)")
-                } else {
+                let runs: Vec<&str> = ["command", "folder"]
+                    .into_iter()
+                    .filter(|c| a.changes.contains(c))
+                    .collect();
+                if runs.is_empty() {
                     n
+                } else {
+                    format!("{n} ({})", runs.join(", "))
                 }
             })
             .collect();

@@ -411,3 +411,35 @@ fn the_summary_lists_a_change_to_an_app_that_does_not_open() {
          \x20 A\\x0aB \u{2014} workspace 6 (new)"
     );
 }
+
+#[test]
+fn the_prompt_says_whether_a_changed_app_runs_another_command_or_folder() {
+    let was = app("relauncher-a", "Editor", 1);
+    let prompt_for = |change: fn(&mut Entry)| {
+        let mut now = was.clone();
+        change(&mut now);
+        compute(&cfg(vec![was.clone()]), &cfg(vec![now]), "c")
+            .unwrap()
+            .prompt
+    };
+    let tail = |p: String| {
+        p.split_once("; new or changed: ")
+            .map(|(_, t)| t.to_owned())
+    };
+    assert_eq!(
+        tail(prompt_for(|e| e.cwd = Some("/tmp".into()))).as_deref(),
+        Some("\"Editor\" (folder)")
+    );
+    assert_eq!(
+        tail(prompt_for(|e| {
+            e.exec.push('x');
+            e.cwd = Some("/tmp".into());
+        }))
+        .as_deref(),
+        Some("\"Editor\" (command, folder)")
+    );
+    assert_eq!(
+        tail(prompt_for(|e| e.workspace = 2)).as_deref(),
+        Some("\"Editor\"")
+    );
+}
