@@ -5,6 +5,8 @@
 #   default features)  — rust-lint-policy.md
 #   THIRD-PARTY-NOTICES.md lists exactly the direct dependencies
 #   cargo test (whole workspace)
+#   the property tests (core/proptests: their own workspace and lockfile, so
+#   proptest never enters the package build's dependency fetch)
 #   the fixture suite against the bash oracle AND the Rust engine (retired
 #   sections run against the oracle only, each naming its Rust coverage)
 #   the differential: oracle self-check, Rust vs goldens, LIVE bash vs Rust
@@ -82,6 +84,10 @@ step "third-party notices"
 step "cargo test (default features, then the engine's fixtures build)"
 (cd "$CORE" && cargo test --workspace --quiet)
 (cd "$CORE" && cargo test -p relaunch-engine --features fixtures --quiet)
+
+step "property tests"
+(cd "$CORE/proptests" && cargo fmt --check && cargo clippy --locked --all-targets --quiet -- -D warnings)
+(cd "$CORE/proptests" && cargo test --locked --quiet)
 
 step "fixture suite against the bash oracle (+ TxnLifecycle.js)"
 RELAUNCH_ENGINE="$ORACLE" "$ROOT/tests/relaunch-test.sh"

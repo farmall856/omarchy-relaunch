@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 5489679cb13d8bb246f9b3fc194b01599df0ab3569f0c0b8e5aefc49c72064d5 # shrinks to argv = ["$"]
+cc 83a1fe5c8bf56e5af9d1f0ab0df8de59ef679133e7ff3283b209c0a63b5137ce # shrinks to argv = ["$"]
+cc 31cc3673f5dc338b1b7c6b9aaa781371532531b071f04b7eb5d9f5ac7cfaab48 # shrinks to argv = ["$a"]

@@ -100,6 +100,7 @@ or nothing.
 ```bash
 ./tests/gate.sh                      # everything below and more; must end "gate: ok"
 (cd core && cargo test --workspace)
+(cd core/proptests && cargo test)      # property tests; PROPTEST_CASES=N for a deep run
 node --test tests/*.test.js
 omarchy plugin validate .
 ./install.sh                         # the plugin and the login line; needs the package

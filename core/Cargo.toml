@@ -10,6 +10,8 @@ members = [
     "crates/relaunchctl",
     "crates/relaunch-engine",
 ]
+# Property tests: their own workspace and lockfile (see proptests/Cargo.toml).
+exclude = ["proptests"]
 
 [workspace.package]
 version = "0.1.0"

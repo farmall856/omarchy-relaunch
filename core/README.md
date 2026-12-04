@@ -37,3 +37,10 @@ cargo clippy --all-targets
 
 `Cargo.lock` fixes every dependency's version, and the package build uses it
 unchanged (`--frozen`). Nothing is vendored.
+
+The property tests live in `proptests/`, a workspace of its own with its own
+lockfile. `cargo fetch --locked` fetches every package in `Cargo.lock`,
+dev-dependencies included, so proptest is kept out of it. Each test runs a
+small number of cases; set `PROPTEST_CASES` for a deeper run. A failing case's
+seed is saved in `proptests/tests/*.proptest-regressions` and replayed first
+on every run: commit those files.
