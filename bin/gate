@@ -9,6 +9,8 @@
 #                   killed or explained in docs/mutants-explained.txt
 #
 # GATE_SKIP_MUTANTS=1 skips the mutation step (say so in any report).
+# GATE_CONTEXT=push-hook (the laptop's push hook) runs the fast gate: the
+# same, without the mutation step. Run the full gate before reporting work done.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 MUTANTS_VERSION=27.1.0
@@ -27,7 +29,9 @@ step "TLC configs against docs/tla/expected.txt"
 "$ROOT/tests/tla.sh"
 
 step "mutation testing on changed Rust"
-if [[ "${GATE_SKIP_MUTANTS:-}" == 1 ]]; then
+if [[ "${GATE_CONTEXT:-}" == push-hook ]]; then
+  printf '    SKIPPED (fast gate: GATE_CONTEXT=push-hook)\n'
+elif [[ "${GATE_SKIP_MUTANTS:-}" == 1 ]]; then
   printf '    SKIPPED (GATE_SKIP_MUTANTS=1)\n'
 else
   base="${GATE_BASE:-}"
