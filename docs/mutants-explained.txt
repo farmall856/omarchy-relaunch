@@ -1,2 +1,5 @@
 # Missed mutants that are not bugs in the tests: "<file>: <mutant>  # why".
 # bin/gate fails on any missed mutant in changed code that is not listed here.
+crates/relaunchd/src/main.rs: replace Service::reduce -> fdo::Result<Vec<u8>> with Ok(vec![])  # D-Bus method glue: no test runs relaunchd on a bus (it needs dbus-daemon and polkit); Engine::reduce, which this forwards, is covered by tests/engine.rs and the txn model-based test, and the call path by the laptop walkthrough
+crates/relaunchd/src/main.rs: replace Service::reduce -> fdo::Result<Vec<u8>> with Ok(vec![0])  # D-Bus method glue: no test runs relaunchd on a bus (it needs dbus-daemon and polkit); Engine::reduce, which this forwards, is covered by tests/engine.rs and the txn model-based test, and the call path by the laptop walkthrough
+crates/relaunchd/src/main.rs: replace Service::reduce -> fdo::Result<Vec<u8>> with Ok(vec![1])  # D-Bus method glue: no test runs relaunchd on a bus (it needs dbus-daemon and polkit); Engine::reduce, which this forwards, is covered by tests/engine.rs and the txn model-based test, and the call path by the laptop walkthrough

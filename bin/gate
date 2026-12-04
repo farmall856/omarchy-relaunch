@@ -50,20 +50,32 @@ else
     # reads ../packaging from there, so it is linked beside the copy.
     ln -s "$ROOT/packaging" "$out/tmp/packaging"
     rc=0
-    (cd "$ROOT/core" && TMPDIR="$out/tmp" nice -n 10 "$mutants" mutants --in-diff "$out/changes.diff" \
-      --jobs "${GATE_MUTANTS_JOBS:-3}" --output "$out" --no-shuffle) >"$out/run.log" 2>&1 || rc=$?
-    tail -3 "$out/run.log" | sed 's/^/    /'
-    missed="$out/mutants.out/missed.txt"
-    # 0: all caught; 2: some missed; 3: timeouts; anything else is a broken run.
-    [[ "$rc" == 0 || "$rc" == 2 || "$rc" == 3 ]] || { printf 'cargo-mutants failed (exit %s); see %s\n' "$rc" "$out/run.log" >&2; exit 1; }
+    # Two passes: every crate with default features, then the engine's
+    # fixtures build (its contract tests need it); a mutant counts as caught
+    # if either pass, or the shell suites, catch it.
+    for pass in default fixtures; do
+      args=()
+      [[ "$pass" == fixtures ]] && args=(--features relaunch-engine/fixtures --file 'crates/relaunch-engine/**')
+      (cd "$ROOT/core" && TMPDIR="$out/tmp" nice -n 10 "$mutants" mutants --in-diff "$out/changes.diff" \
+        --jobs "${GATE_MUTANTS_JOBS:-3}" --output "$out/$pass" --no-shuffle "${args[@]}") >"$out/$pass.log" 2>&1 || rc=$?
+      # 0: all caught; 2: some missed; 3: timeouts; anything else is a broken run.
+      [[ "$rc" == 0 || "$rc" == 2 || "$rc" == 3 ]] || { printf 'cargo-mutants (%s) failed (exit %s); see %s\n' "$pass" "$rc" "$out/$pass.log" >&2; exit 1; }
+      rc=0
+      printf '    %s: %s\n' "$pass" "$(tail -1 "$out/$pass.log")"
+    done
+    missed="$out/missed.txt"
+    { grep -v '^crates/relaunch-engine/' "$out/default/mutants.out/missed.txt" 2>/dev/null || true
+      cat "$out/fixtures/mutants.out/missed.txt" 2>/dev/null || true; } | sort -u >"$out/after-cargo.txt"
+    MUTANTS_BIN="$mutants" nice -n 10 "$ROOT/tests/mutants-shell.sh" "$out/after-cargo.txt" "$out/changes.diff" "$out" >"$missed"
+    printf '    after the shell suites: %s of %s still missed\n' "$(wc -l <"$missed")" "$(wc -l <"$out/after-cargo.txt")"
     unexplained="$(sed -E 's/^([^:]+):[0-9]+:[0-9]+: /\1: /' "$missed" 2>/dev/null | sort -u \
       | comm -23 - <(sed -E 's/[[:space:]]+#.*$//; /^$/d' "$ROOT/docs/mutants-explained.txt" 2>/dev/null | sort -u) || true)"
     if [[ -n "$unexplained" ]]; then
       printf 'missed mutants, neither killed nor explained in docs/mutants-explained.txt:\n%s\n' "$unexplained" >&2
       exit 1
     fi
-    if [[ -s "$out/mutants.out/timeout.txt" ]]; then
-      printf 'mutants that timed out (counted as caught):\n' && sed 's/^/    /' "$out/mutants.out/timeout.txt"
+    if [[ -s "$out/default/mutants.out/timeout.txt" ]]; then
+      printf 'mutants that timed out (counted as caught):\n' && sed 's/^/    /' "$out/default/mutants.out/timeout.txt"
     fi
   fi
 fi

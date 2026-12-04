@@ -417,6 +417,7 @@ mod tests {
         assert_eq!(h.next_event().await["event"], "committed");
         let (o, calls, _) = h.outcome().await;
         assert_eq!(o, Outcome::Committed);
+        assert_eq!(o.exit_code(), 0);
         assert_eq!(calls.authorizes.load(Ordering::SeqCst), 1);
     }
 
@@ -441,7 +442,25 @@ mod tests {
         assert_eq!(h.next_event().await["event"], "nothing");
         let (o, calls, _) = h.outcome().await;
         assert_eq!(o, Outcome::Nothing);
+        assert_eq!(o.exit_code(), 0);
         assert_eq!(calls.authorizes.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn only_a_busy_refusal_of_prepare_is_reported_as_busy() {
+        for (error, busy) in [
+            ("org.freedesktop.DBus.Error.Failed: Busy", true),
+            ("org.freedesktop.DBus.Error.Failed: Oversize", false),
+        ] {
+            let mut input = PREPARE.as_bytes();
+            let mut out = Vec::new();
+            let o = run_commit(&mut input, &mut out, || async { Ok(Reducer(Some(error))) }).await;
+            let Outcome::Failed(message) = o else {
+                panic!("{error}: {o:?}")
+            };
+            assert_eq!(message == BUSY, busy, "{error}: {message}");
+            assert_eq!(message.starts_with("prepare refused"), !busy, "{message}");
+        }
     }
 
     #[tokio::test]

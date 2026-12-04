@@ -125,6 +125,8 @@ mod tests {
             "nvim /home/u/Projects/relaunch",
             "relaunchy boot",
             "nvim 'relaunch boot notes.txt'",
+            "bash notes.sh 'relaunch boot'",
+            "env -c 'relaunch boot'",
         ] {
             assert!(!is_relaunch_exec(other), "{other}");
         }

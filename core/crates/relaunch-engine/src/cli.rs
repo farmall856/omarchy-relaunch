@@ -672,4 +672,25 @@ mod tests {
         assert!(config.exists());
         let _ = std::fs::remove_dir_all(root);
     }
+
+    #[test]
+    fn propose_restore_proposes_the_saved_list_not_the_windows() {
+        let (mut env, root) = sandbox("restore-flag", 3);
+        env.hyprctl = root.join("absent-hyprctl").into_os_string();
+        let (mut stdin, mut out, mut err) = (&b""[..], Vec::new(), Vec::new());
+        let mut io = Io {
+            stdin: &mut stdin,
+            stdout: &mut out,
+            stderr: &mut err,
+        };
+        let code = run(vec!["propose".into(), "--restore".into()], &env, &mut io);
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out),
+            String::from_utf8_lossy(&err)
+        );
+        assert_ne!(code, 0);
+        assert!(said.contains("no saved boot list"), "{said}");
+        let _ = std::fs::remove_dir_all(root);
+    }
 }

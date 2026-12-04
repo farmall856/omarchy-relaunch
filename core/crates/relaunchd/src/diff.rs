@@ -460,3 +460,61 @@ pub fn compute(
         prompt: prompt(code, &opens, stops.len(), delays_changed),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use relaunch_core::{ExecSource, Launcher, Provenance};
+
+    fn entry(class: &str, label: &str, exec: &str, enabled: bool) -> Entry {
+        Entry {
+            launcher: Launcher {
+                path: format!("/home/u/.config/omarchy-relaunch/launchers/{class}.desktop"),
+                sha256: "0".repeat(64),
+            },
+            class: class.into(),
+            window_class: "app".into(),
+            workspace: 1,
+            float: None,
+            label: label.into(),
+            exec: exec.into(),
+            exec_source: ExecSource::DesktopFile,
+            provenance: Provenance::None,
+            cwd: None,
+            enabled,
+        }
+    }
+
+    #[test]
+    fn a_name_is_kept_up_to_twice_its_length_once_escaped() {
+        // 2 quotes + 10 letters + 4 `$` at 4 bytes + 2 `\` at 2 bytes = 32.
+        let fits = entry("relauncher-a", "$$$$\\\\aaaaaaaaaa", "x", true);
+        assert_eq!(prompt_name(&fits).len(), 2 * PROMPT_NAME_CHARS);
+        // One more backslash in place of a letter: 33.
+        let over = entry("relauncher-a", "$$$$\\\\\\aaaaaaaaa", "x", true);
+        assert_eq!(prompt_name(&over), "\"?\"");
+    }
+
+    #[test]
+    fn the_prompt_names_stops_only_when_there_are_some() {
+        let e = entry("relauncher-a", "A", "x", true);
+        let opens = [App {
+            entry: &e,
+            mark: Mark::New,
+            changes: Vec::new(),
+        }];
+        assert!(!prompt("AB12", &opens, 0, false).contains("stops"));
+        assert!(prompt("AB12", &opens, 2, false).contains(", stops 2"));
+    }
+
+    #[test]
+    fn an_app_that_did_not_open_before_is_new_without_a_change_list() {
+        let was = entry("relauncher-a", "A", "old", false);
+        let now = entry("relauncher-a", "A", "new", true);
+        let old = BTreeMap::from([("relauncher-a", &was)]);
+        let new = BTreeMap::from([("relauncher-a", &now)]);
+        let (opens, _, _) = apps(&old, &new);
+        assert_eq!(opens.len(), 1);
+        assert!(opens[0].mark == Mark::New && opens[0].changes.is_empty());
+    }
+}
