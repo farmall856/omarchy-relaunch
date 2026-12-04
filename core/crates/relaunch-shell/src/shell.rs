@@ -155,11 +155,12 @@ pub fn is_assignment(word: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// A command word bash would not look up as a program on PATH: a builtin, a
-/// reserved word, or an assignment (a word naming a path never is).
+/// A command word bash would not look up as a program on PATH: a builtin or
+/// a reserved word (a word naming a path is neither), or an assignment,
+/// whatever its value holds.
 #[must_use]
 pub fn names_shell_syntax(word: &str) -> bool {
-    !word.contains('/') && (BASH_BUILTINS.contains(&word) || is_assignment(word))
+    is_assignment(word) || (!word.contains('/') && BASH_BUILTINS.contains(&word))
 }
 
 /// `printf %q` of one word.

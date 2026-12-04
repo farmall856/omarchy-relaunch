@@ -2,9 +2,9 @@
 
 Found on 2026-12-03 by the property tests (`core/proptests`), the
 state-machine inventory (`docs/state-machines.md`) and the TLA+ models
-(`docs/tla/`). **None is fixed.** Each reproduction asserts the correct
-behaviour and is kept out of the gate (Rust `#[ignore]`, or
-`tests/findings.sh`) until its fix lands; then it joins the normal suite.
+(`docs/tla/`). Each reproduction asserts the correct behaviour. While a
+finding is open it is kept out of the gate (Rust `#[ignore]`, or
+`tests/findings.sh`); its fix moves it into the normal suite. Fixed: B2.
 
 Severity: **high** = signs, deletes or launches the wrong thing; **medium** =
 leaves the desktop or the user's files wrong in a way they would notice;
@@ -15,7 +15,7 @@ the current code.
 | # | Severity | Finding | Reproduction |
 |---|---|---|---|
 | B1 | medium | Removal after the package is gone fails for a marketplace install | `tests/findings.sh` (B1a, B1b) |
-| B2 | medium | A first word shaped like `NAME=/path` makes bash run the second word | `core/proptests/tests/shell.rs` `exec_from_argv_runs_a_program_named_like_an_assignment` |
+| B2 | medium | **Fixed.** A first word shaped like `NAME=/path` makes bash run the second word | `core/proptests/tests/shell.rs` `exec_from_argv_runs_a_program_named_like_an_assignment`, `bash_runs_the_first_word_even_when_it_looks_like_an_assignment` |
 | B3 | medium | An unreadable first window list at boot lets a window open before boot be moved | `relaunch-anchor` `boot::tests::a_window_open_before_boot_is_never_taken_when_the_first_read_fails` |
 | B4 | low | `skip-once` outlives a boot that did not run, and a failed removal of it is ignored | `boot::tests::skip_once_is_spent_by_the_next_boot_even_one_that_launches_nothing` |
 | B5 | low | A launcher's canonical `Exec` can carry a control character | `core/proptests/tests/desktop.rs` `a_launcher_canonical_exec_has_no_control_characters` |
@@ -45,6 +45,11 @@ reads `a=/x` as an assignment and runs `printf`. `names_shell_syntax`
 bash takes `NAME=value` as an assignment whatever the value holds.
 Reaching it needs a process whose `argv[0]` is shaped like that; the review
 shows the stored command before it is signed.
+
+**Fix:** an assignment is shell syntax whatever its value holds, so such a
+program word is stored as `exec -- …`, which bash only ever runs as a
+program. The same rule sends a typed command such as `PATH=/opt/x/bin tool`
+through bash, as written, instead of running `PATH=/opt/x/bin` as a program.
 
 ## B3: boot moves a window that was already open (medium)
 

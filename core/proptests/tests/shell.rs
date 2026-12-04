@@ -9,9 +9,7 @@ use relaunch_shell::argv::{
     basename, is_relaunch_exec, is_wrapper_cmd, leaf_for_exec, leaf_from_argv, program,
 };
 use relaunch_shell::execcheck::{self, plain_argv, Mode, Program};
-use relaunch_shell::shell::{
-    is_assignment, names_shell_syntax, quote_argv, split_ifs, split_stored, Exec,
-};
+use relaunch_shell::shell::{names_shell_syntax, quote_argv, split_ifs, split_stored, Exec};
 
 /// What bash hands a program when it runs `printf '%s\0' <quoted argv>`.
 fn bash_argv(quoted: &str) -> Vec<String> {
@@ -74,8 +72,6 @@ proptest! {
     ) {
         let first = argv.first().unwrap().clone();
         prop_assume!(!first.is_empty() && !first.starts_with('-') && !is_wrapper_cmd(&first));
-        // B2 (docs/bug-inventory.md): `NAME=/path`, the ignored test below.
-        prop_assume!(!is_assignment(&first));
         let mode = if names_shell_syntax(&first) { Mode::Direct } else { Mode::Shell };
         let exec = Exec::from_argv(&argv).into_string();
         prop_assert_eq!(execcheck::program(&exec), Program::Word(first, mode));
@@ -114,11 +110,33 @@ proptest! {
     }
 }
 
-/// Finding: a program word of the form `NAME=…/…` is quoted as is, and bash
-/// reads it as an assignment, so the NEXT word runs instead. Shrunk from
-/// `the_program_of_exec_from_argv_is_its_first_word` (argv = ["a=/"]).
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(64))]
+
+    /// Boot runs a stored command with `bash -c`: a first word shaped like an
+    /// assignment is still the program, never a prefix to the next word.
+    #[test]
+    fn bash_runs_the_first_word_even_when_it_looks_like_an_assignment(
+        first in "[A-Za-z_][A-Za-z0-9_]{0,4}=[ -~]{0,8}",
+    ) {
+        let argv = [first.as_str(), "printf", "%s", "ran-the-second-word"];
+        let exec = Exec::from_argv(&argv).into_string();
+        let out = std::process::Command::new("/usr/bin/bash")
+            .arg("-c")
+            .arg(&exec)
+            .env_clear()
+            .env("PATH", "/usr/bin")
+            .output()
+            .unwrap();
+        prop_assert_ne!(
+            String::from_utf8_lossy(&out.stdout),
+            "ran-the-second-word",
+            "{:?} ran argv[1], not argv[0]", exec
+        );
+    }
+}
+
 #[test]
-#[ignore = "B2 in docs/bug-inventory.md: Exec::from_argv runs argv[1] when argv[0] is NAME=/path"]
 fn exec_from_argv_runs_a_program_named_like_an_assignment() {
     let argv = ["a=/x", "printf", "%s", "ran-the-second-word"];
     let exec = Exec::from_argv(&argv).into_string();

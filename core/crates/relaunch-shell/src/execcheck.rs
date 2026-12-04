@@ -354,6 +354,7 @@ mod tests {
             "$HOME/bin/app",
             "app *.txt",
             "FOO=1 app",
+            "PATH=/opt/tool/bin tool",
             "cd /tmp",
             "'unterminated",
             "",
