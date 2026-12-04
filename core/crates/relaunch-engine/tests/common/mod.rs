@@ -52,7 +52,10 @@ impl World {
             .env("HYPRCTL", self.0.join("hyprctl"))
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(stdin).unwrap();
+        // An engine that refuses before reading its input closes the pipe.
+        if let Err(e) = child.stdin.take().unwrap().write_all(stdin) {
+            assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "{e}");
+        }
         child.wait_with_output().unwrap()
     }
     pub fn propose(&self) -> Output {

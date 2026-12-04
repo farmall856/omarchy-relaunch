@@ -21,6 +21,7 @@ the current code.
 | B5 | low | A launcher's canonical `Exec` can carry a control character | `core/proptests/tests/desktop.rs` `a_launcher_canonical_exec_has_no_control_characters` |
 | B6 | low | A purge the user declined is reported as a failure, with advice to retry | observed on this laptop on 2026-12-03 |
 | B7 | low | relaunchd can idle-exit while a call is still resolving its caller | code reading only |
+| B8 | low | A window Hyprland reports with `pid: -1` is refused as untrusted, not as having no process | `relaunch-engine/tests/edit_contract.rs` `import_of_a_window_reported_with_pid_minus_1_says_it_has_no_process` |
 
 ## B1: removal after the package is gone (medium)
 
@@ -80,6 +81,14 @@ The in-flight guard (`Busy`) is taken in `run_blocking`, after `caller()` has
 made its own D-Bus calls. A call that arrives at the 30 s idle tick, after 30 s
 with nothing finished, can be dropped when the process exits; D-Bus activation
 starts a new relaunchd for the next call, so the client sees one error.
+
+## B8: `pid: -1` is read as a process (low)
+
+Hyprland reports `-1` for a window with no process. `Window::pid` keeps it as
+`Some(-1)`, so the window counts as resolvable, its capture finds no command,
+and `import` refuses it with the XWayland-trust message instead of "the
+compositor reports no process". Found while writing the mutation tests; no
+window on this laptop has that pid now.
 
 ## Not bugs
 

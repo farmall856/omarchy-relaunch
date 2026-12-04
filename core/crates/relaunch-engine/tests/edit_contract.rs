@@ -383,3 +383,144 @@ fn set_delays_keeps_every_pin_and_changes_only_the_delays() {
         "--post MS",
     );
 }
+
+/// `signed_world` with `extra` windows added, each `(json, pid, argv)`.
+fn world_with(tag: &str, extra: &[(&str, u32, &[u8])]) -> World {
+    let w = signed_world(tag);
+    let mut clients: Vec<Value> = serde_json::from_str(common::CLIENTS).unwrap();
+    for (json, pid, argv) in extra {
+        clients.push(serde_json::from_str(json).unwrap());
+        w.write(&format!("cmd/{pid}"), argv);
+    }
+    w.write(
+        "clients.json",
+        serde_json::to_string(&clients).unwrap().as_bytes(),
+    );
+    w
+}
+
+#[test]
+fn import_takes_workspace_1() {
+    let w = signed_world("import-ws1");
+    let out = w.run(
+        &["import", "--class", "MyApp", "--workspace", "1", "--json"],
+        b"",
+    );
+    let p = committed_proposal(&w, &stdout_json(&out));
+    assert_eq!(entry(&p, "MyApp", 1).exec, "myapp");
+}
+
+#[test]
+fn import_takes_the_classes_window_on_that_workspace() {
+    let w = world_with(
+        "import-here",
+        &[(
+            r#"{"address":"0xa","pid":19,"class":"foot","initialClass":"foot","workspace":{"id":9},"floating":false,"xwayland":false}"#,
+            19,
+            b"foot\0-e\0btop\0",
+        )],
+    );
+    let out = w.run(
+        &["import", "--class", "foot", "--workspace", "9", "--json"],
+        b"",
+    );
+    let p = committed_proposal(&w, &stdout_json(&out));
+    assert_eq!(entry(&p, "foot", 9).exec, "foot -e btop");
+}
+
+#[test]
+fn import_prefers_a_window_without_a_pin_on_that_workspace() {
+    let w = world_with(
+        "import-unpinned",
+        &[(
+            r#"{"address":"0xa","pid":19,"class":"Typed","initialClass":"Typed","workspace":{"id":5},"floating":false,"xwayland":false}"#,
+            19,
+            b"typed\0--second\0",
+        )],
+    );
+    let out = w.run(
+        &["import", "--class", "Typed", "--workspace", "5", "--json"],
+        b"",
+    );
+    let p = committed_proposal(&w, &stdout_json(&out));
+    assert_eq!(p.entries.len(), 4, "a new pin, the stored one untouched");
+    assert_eq!(entry(&p, "Typed", 5).class, TYPED);
+}
+
+#[test]
+fn import_of_a_window_with_no_process_says_so() {
+    let w = world_with(
+        "import-nopid",
+        &[(
+            r#"{"address":"0xb","class":"Ghost","initialClass":"Ghost","workspace":{"id":2},"floating":false,"xwayland":false}"#,
+            999,
+            b"",
+        )],
+    );
+    refused(
+        &w.run(&["import", "--address", "0xb", "--json"], b""),
+        "no process",
+    );
+}
+
+#[test]
+#[ignore = "B8 in docs/bug-inventory.md: not fixed yet"]
+fn import_of_a_window_reported_with_pid_minus_1_says_it_has_no_process() {
+    let w = world_with(
+        "import-pid-1",
+        &[(
+            r#"{"address":"0xb","pid":-1,"class":"Ghost","initialClass":"Ghost","workspace":{"id":2},"floating":false,"xwayland":false}"#,
+            999,
+            b"",
+        )],
+    );
+    refused(
+        &w.run(&["import", "--address", "0xb", "--json"], b""),
+        "no process",
+    );
+}
+
+#[test]
+fn import_refuses_a_special_workspace_by_name() {
+    let w = world_with(
+        "import-special",
+        &[(
+            r#"{"address":"0xd","pid":22,"class":"foot","initialClass":"foot","workspace":{"id":-98},"floating":true,"xwayland":false}"#,
+            22,
+            b"foot\0",
+        )],
+    );
+    refused(
+        &w.run(&["import", "--address", "0xd", "--json"], b""),
+        "special workspace",
+    );
+}
+
+#[test]
+fn import_prefers_the_new_window_to_the_pinned_one_on_that_workspace() {
+    let w = world_with(
+        "import-new-first",
+        &[
+            (
+                r#"{"address":"0xe","pid":23,"class":"Gone","initialClass":"Gone","workspace":{"id":1},"floating":false,"xwayland":false}"#,
+                23,
+                b"gone\0",
+            ),
+            (
+                r#"{"address":"0xf","pid":24,"class":"Gone","initialClass":"Gone","workspace":{"id":1},"floating":false,"xwayland":false}"#,
+                24,
+                b"gone\0--other\0",
+            ),
+        ],
+    );
+    let out = w.run(
+        &["import", "--class", "Gone", "--workspace", "1", "--json"],
+        b"",
+    );
+    let p = committed_proposal(&w, &stdout_json(&out));
+    assert_eq!(p.entries.len(), 4, "a new pin beside the stored one");
+    assert!(p
+        .entries
+        .iter()
+        .any(|e| e.class == GONE && e.exec == "gone"));
+}
