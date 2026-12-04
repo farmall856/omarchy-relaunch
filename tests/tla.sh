@@ -28,7 +28,7 @@ for path in "$W"/*_*.cfg; do
   seen["$cfg"]=1
   spec="${cfg%%_*}"
   out="$W/${cfg%.cfg}.out"
-  (cd "$W" && java -XX:+UseParallelGC -cp "$JAR" tlc2.TLC -workers "${TLC_WORKERS:-2}" -deadlock \
+  (cd "$W" && java -XX:+UseParallelGC -XX:ParallelGCThreads=2 -cp "$JAR" tlc2.TLC -workers "${TLC_WORKERS:-2}" -deadlock \
     -config "$cfg" -metadir "$W/meta-${cfg%.cfg}" "$spec.tla" >"$out" 2>&1) || true
   if grep -q 'Model checking completed. No error has been found' "$out"; then
     got=pass

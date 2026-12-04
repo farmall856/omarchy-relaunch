@@ -8,6 +8,10 @@
 #                   upstream branch, else main); every missed mutant must be
 #                   killed or explained in docs/mutants-explained.txt
 #
+# Parallel tools stay at 4 workers or fewer on the laptop (testing.md): cargo
+# builds and test threads 4, TLC 2 (TLC_WORKERS), cargo-mutants 3 jobs of one
+# test thread each.
+#
 # GATE_SKIP_MUTANTS=1 skips the mutation step (say so in any report).
 # GATE_CONTEXT=push-hook (the laptop's push hook) runs the fast gate: the
 # same, without the mutation step. Run the full gate before reporting work done.
@@ -22,6 +26,7 @@ GATE_ROOT="$(mktemp -d)"
 isolate "$GATE_ROOT"
 trap isolate_cleanup EXIT
 start=$SECONDS
+export CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=4
 
 "$ROOT/tests/gate.sh"
 
@@ -60,8 +65,8 @@ else
     for pass in default fixtures; do
       args=()
       [[ "$pass" == fixtures ]] && args=(--features relaunch-engine/fixtures --file 'crates/relaunch-engine/**')
-      (cd "$ROOT/core" && TMPDIR="$out/tmp" nice -n 10 "$mutants" mutants --in-diff "$out/changes.diff" \
-        --jobs "${GATE_MUTANTS_JOBS:-3}" --output "$out/$pass" --no-shuffle "${args[@]}") >"$out/$pass.log" 2>&1 || rc=$?
+      (cd "$ROOT/core" && TMPDIR="$out/tmp" RUST_TEST_THREADS=1 nice -n 10 "$mutants" mutants --in-diff "$out/changes.diff" \
+        --jobs 3 --output "$out/$pass" --no-shuffle "${args[@]}") >"$out/$pass.log" 2>&1 || rc=$?
       # 0: all caught; 2: some missed; 3: timeouts; anything else is a broken run.
       [[ "$rc" == 0 || "$rc" == 2 || "$rc" == 3 ]] || { printf 'cargo-mutants (%s) failed (exit %s); see %s\n' "$pass" "$rc" "$out/$pass.log" >&2; exit 1; }
       rc=0

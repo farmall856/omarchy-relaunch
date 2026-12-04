@@ -37,6 +37,7 @@ while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep -E '^(RELAUNCH_|
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CORE="$ROOT/core"
+export CARGO_BUILD_JOBS=4
 # The bash engine, kept as the differential oracle until it is retired.
 ORACLE="$ROOT/tests/oracle/relaunch"
 
@@ -110,12 +111,12 @@ step "third-party notices"
 "$ROOT/tests/check-notices.sh"
 
 step "cargo test (default features, then the engine's fixtures build)"
-(cd "$CORE" && cargo test --workspace --quiet)
-(cd "$CORE" && cargo test -p relaunch-engine --features fixtures --quiet)
+(cd "$CORE" && cargo test --workspace --quiet -- --test-threads 4)
+(cd "$CORE" && cargo test -p relaunch-engine --features fixtures --quiet -- --test-threads 4)
 
 step "property tests"
 (cd "$CORE/proptests" && cargo fmt --check && cargo clippy --locked --all-targets --quiet -- -D warnings)
-(cd "$CORE/proptests" && cargo test --locked --quiet)
+(cd "$CORE/proptests" && cargo test --locked --quiet -- --test-threads 4)
 
 step "fixture suite against the bash oracle (+ TxnLifecycle.js)"
 RELAUNCH_ENGINE="$ORACLE" "$ROOT/tests/relaunch-test.sh"
