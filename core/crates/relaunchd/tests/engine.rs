@@ -19,6 +19,7 @@ use relaunch_core::{parse_and_verify, Entry, ExecSource, Launcher, Provenance};
 use relaunchd::{
     AuthAction, Authenticator, Clock, Engine, EngineError, Proposal, ReduceOp, Store, StoreError,
 };
+use sha2::Digest as _;
 
 // ---- test scaffolding ----
 
@@ -791,7 +792,10 @@ fn the_code_in_the_dialog_is_the_hash_of_the_document_signed() {
     hex::decode_to_slice(&st.pubkey, &mut pk).unwrap();
     let signed =
         parse_and_verify(&json, &VerifyingKey::from_bytes(&pk).unwrap(), UID, USER, 1).unwrap();
-    let code = relaunchd::txn::check_code(&relaunchd::txn::digest_of(&signed));
+    let h = hex::encode(sha2::Sha256::digest(relaunch_core::canonical_bytes(
+        &signed,
+    )));
+    let code = format!("{}-{}-{}-{}", &h[..4], &h[4..8], &h[8..12], &h[12..16]);
     let msg = calls.lock().unwrap()[0].clone();
     assert!(
         msg.starts_with(&format!("Relaunch {code}: opens 2 apps at login")),

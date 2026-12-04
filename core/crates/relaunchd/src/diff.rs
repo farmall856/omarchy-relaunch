@@ -75,7 +75,7 @@ fn prompt_name(e: &Entry) -> String {
 }
 
 /// The credential prompt. The check code comes first, so nothing in a name can
-/// stand in for it.
+/// stand in for it. A changed app whose command changed says so.
 fn prompt(code: &str, opens: &[App<'_>], stops: usize, delays_changed: bool) -> String {
     let plural = if opens.len() == 1 { "" } else { "s" };
     let mut out = format!(
@@ -97,7 +97,14 @@ fn prompt(code: &str, opens: &[App<'_>], stops: usize, delays_changed: bool) -> 
         let names: Vec<String> = touched
             .iter()
             .take(shown)
-            .map(|a| prompt_name(a.entry))
+            .map(|a| {
+                let n = prompt_name(a.entry);
+                if a.changes.contains(&"command") {
+                    format!("{n} (command)")
+                } else {
+                    n
+                }
+            })
             .collect();
         let mut line = format!("{out}; new or changed: {}", names.join(", "));
         if touched.len() > shown {

@@ -147,8 +147,7 @@ impl PolkitCanceller {
             details: subject_details,
         };
 
-        let mut details: HashMap<&str, &str> = HashMap::new();
-        details.insert("polkit.message", message);
+        let details = check_details(message);
 
         let reply = self
             .bus
@@ -288,6 +287,25 @@ mod tests {
         assert_eq!(
             action_id(AuthAction::Purge),
             "io.github.laytonf.relaunch.purge"
+        );
+    }
+}
+
+/// The details of a `CheckAuthorization`: the message polkit shows in place of
+/// the action's fixed text (honoured because relaunchd runs as root).
+fn check_details(message: &str) -> HashMap<&str, &str> {
+    HashMap::from([("polkit.message", message)])
+}
+
+#[cfg(test)]
+mod check_details_tests {
+    #[test]
+    fn the_dialog_is_given_the_computed_message() {
+        let d = super::check_details("Relaunch 0000-1111-2222-3333: opens 1 app at login");
+        assert_eq!(d.len(), 1);
+        assert_eq!(
+            d.get("polkit.message"),
+            Some(&"Relaunch 0000-1111-2222-3333: opens 1 app at login")
         );
     }
 }

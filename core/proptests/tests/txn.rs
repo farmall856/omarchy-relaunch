@@ -562,6 +562,25 @@ proptest! {
         let differ = relaunch_core::canonical_bytes(&a) != relaunch_core::canonical_bytes(&b);
         prop_assert_eq!(code(&a) != code(&b), differ);
     }
+
+    /// Changing any one signed field changes the code.
+    #[test]
+    fn one_changed_field_changes_the_code(a in common::signed_config(), field in 0usize..8) {
+        let code = |c| relaunchd::txn::check_code(&relaunchd::txn::digest_of(c));
+        let mut b = a.clone();
+        match (field, b.entries.first_mut()) {
+            (0, _) => b.gen ^= 1,
+            (1, _) => b.pre_launch_ms ^= 1,
+            (2, _) => b.post_launch_ms ^= 1,
+            (3, _) => b.user.push('x'),
+            (4, Some(e)) => e.exec.push('x'),
+            (5, Some(e)) => e.label.push('x'),
+            (6, Some(e)) => e.enabled = !e.enabled,
+            (_, Some(e)) => e.workspace ^= 1,
+            (_, None) => b.uid ^= 1,
+        }
+        prop_assert_ne!(code(&a), code(&b));
+    }
 }
 
 proptest! {

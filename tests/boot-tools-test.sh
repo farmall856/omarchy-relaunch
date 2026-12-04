@@ -19,22 +19,25 @@ stub() { printf '#!/usr/bin/env bash\n%s\n' "$2" >"$BIN/$1"; chmod +x "$BIN/$1";
 stub curl 'out=""; while (($#)); do [[ "$1" == -o ]] && { out="$2"; shift; }; u="$1"; shift; done
 printf "curl %s\n" "$u" >>"$LOG"; cp "$ASSET" "$out"'
 # sudo: logs the command on one line, then runs it unprivileged, with the
-# fixed TMPDIR=/run pointed at a sandbox folder. SWAP stands for another process
-# of the user's: it replaces the checked file after the check, before root reads
-# it ("bytes": same size, other bytes; "big": a symlink to a larger file).
+# fixed TMPDIR=/run pointed at a sandbox folder and pacman answering from
+# /dev/null. SWAP stands for another process of the user's acting after the
+# check, on the file sudo was handed as stdin: "bytes" rewrites it in place,
+# same size; "grow" appends to it in place; "relink" replaces it with a symlink
+# to other bytes (stdin still holds the checked file).
 stub sudo 'printf "sudo %s\n" "${*//$'"'"'\n'"'"'/ }" >>"$LOG"
 args=()
 for a in "$@"; do
   [[ "$a" == TMPDIR=/run ]] && a="TMPDIR=$ROOTTMP"
   [[ "$a" == PATH=* ]] && a="PATH=$PATH"
+  a="${a//\/dev\/tty//dev/null}"
   args+=("$a")
   [[ "$a" == -i ]] && args+=("LOG=$LOG")
 done
-src=""
-for a in "$@"; do [[ "$a" == /*.pkg.tar.zst && -f "$a" ]] && { src="$a"; break; }; done
+src="$(readlink "/proc/$$/fd/0")"
 case "${SWAP:-}" in
   bytes) head -c "$(stat -c %s "$src")" /dev/zero >"$src" ;;
-  big) head -c 1048576 /dev/urandom >"$src.big"; rm -f "$src"; ln -s "$src.big" "$src" ;;
+  grow) printf x >>"$src" ;;
+  relink) head -c 64 /dev/urandom >"$src.other"; rm -f "$src"; ln -s "$src.other" "$src" ;;
 esac
 exec "${args[@]}"'
 # pacman -U: logs its arguments and the SHA-256 and folder of what it opened.
@@ -101,12 +104,15 @@ t "check: a broken pin is badpin" 0 "^badpin" - 'version=x\n' check
 MACHINE=x86_64 t "x86_64: the pinned release, checked, installed with --needed" 0 \
   "^pacman -U --needed /.*/$FILE sha=$SUM dir=700$" makepkg "$released" install
 t "one sudo, with a fixed environment, and the pinned size and SHA-256" 0 \
-  "^sudo /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/bin TMPDIR=/run (LANG=[^ ]+ )?(LC_ALL=[^ ]+ )?(TERM=[^ ]+ )?/usr/bin/bash -c .* boot-tools-root /.*/$FILE $FILE $SIZE $SUM --needed$" \
+  "^sudo /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/bin TMPDIR=/run (LANG=[^ ]+ )?(LC_ALL=[^ ]+ )?(TERM=[^ ]+ )?/usr/bin/bash -c .* boot-tools-root $FILE $SIZE $SUM --needed$" \
   - "$released" install
+t "root never opens the user's path; pacman answers on the terminal" 0 \
+  'pacman -U "\$@" "\$pkg" </dev/tty boot-tools-root' "boot-tools-root /" "$released" install
 t "pacman opens root's copy, not the downloaded file" 0 "^pacman -U --needed .*/root/relaunch-boot-tools\.[^/]+/$FILE " \
   - "$released" install
 SWAP=bytes t "a package replaced after the check installs nothing" 1 "changed after it was checked" "^pacman -U" "$released" install
-SWAP=big t "a package replaced by a larger one installs nothing" 1 "changed after it was checked" "^pacman -U" "$released" install
+SWAP=grow t "a package grown after the check installs nothing" 1 "changed after it was checked" "^pacman -U" "$released" install
+SWAP=relink t "a path relinked after the check still installs the checked bytes" 0 "^pacman -U .* sha=$SUM " - "$released" install
 t "the download is this repo's release for the pinned tag" 0 \
   "^curl https://github.com/farmall856/omarchy-relaunch/releases/download/v${VER%-*}/$FILE$" - "$released" update
 t "reinstall reinstalls (no --needed)" 0 "^pacman -U /" "--needed" "$released" reinstall
@@ -141,6 +147,19 @@ for bad in "version=$VER\ncommit=$COMMIT\nfile=\nsize=\nsha256=\nextra=1\n" \
 done
 t "an unknown option is refused" 1 "unknown option" "^curl|^sudo|^makepkg" - install --force
 t "no command is refused" 1 "usage" - - ""
+
+# Root's half re-checks the values it is given, whoever calls it: a size is
+# never evaluated, so an expression in it runs nothing.
+eval "$(sed -n "/^ROOT_STEP='/,/'\$/p" "$ROOT/packaging/boot-tools.sh")"
+for bad in "$FILE|a[\$(touch $W/ran)]|$SUM" "$FILE|0|$SUM" "../$FILE|$SIZE|$SUM" "$FILE|$SIZE|${SUM}0"; do
+  n=$((n + 1))
+  IFS='|' read -r bn bs bsum <<<"$bad"
+  out="$(TMPDIR="$W" bash -c "$ROOT_STEP" boot-tools-root "$bn" "$bs" "$bsum" <"$ASSET" 2>&1)" && st=0 || st=$?
+  if [[ "$st" != 1 || "$out" != *"pin values are not valid"* || -e "$W/ran" ]]; then
+    printf 'FAIL root step refuses %s: exit %s: %s\n' "$bad" "$st" "$out"
+    fail=1
+  fi
+done
 
 ((fail == 0)) || exit 1
 echo "ok boot-tools-test.sh ($n cases)"

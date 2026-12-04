@@ -236,7 +236,7 @@ fn the_summary_names_every_app_that_will_open_by_label_and_workspace() {
     );
     assert_eq!(
         d.prompt,
-        "Relaunch deadbeef: opens 3 apps at login, stops 2; new or changed: \"chat.example\", \"Proton Pass\""
+        "Relaunch deadbeef: opens 3 apps at login, stops 2; new or changed: \"chat.example\", \"Proton Pass\" (command)"
     );
     assert!(
         !d.prompt.contains("something-else"),

@@ -36,7 +36,9 @@ program block removals for as long as it liked.
   and cuts the middle out of a longer one. The check code comes first; names
   are shortened, quoted and escaped, `$` included (polkit expands `$(key)`),
   and `<` and `&` (an agent may read markup). Names are dropped to fit, counts
-  never are, and commands never appear. The review's first line shows the same code. The
+  never are, and commands never appear; a name whose command changed is
+  followed by `(command)`. relaunchd signs only a document whose digest is the
+  one the code came from. The review's first line shows the same code. The
   panel is user-writable, so the code helps only a user who compares the two.
 - **Once a change is sent for signing, its result is always handled.** After
   Authorize, or once a reduce is sent, Cancel does not kill the helper. The

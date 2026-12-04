@@ -448,7 +448,7 @@ impl<C: Clock, A: Authenticator> Engine<C, A> {
             .base_gen
             .checked_add(1)
             .ok_or(EngineError::GenExhausted)?;
-        self.commit(uid, &txn.user, new_gen, txn.proposal)
+        self.commit(uid, &txn.user, new_gen, txn.proposal, Some(&txn.digest))
     }
 
     /// Reduce: disable/drop only, on a verified base. No prompt (`allow_any`).
@@ -521,7 +521,7 @@ impl<C: Clock, A: Authenticator> Engine<C, A> {
             .pending
             .take_if(|t| t.sender == sender)
             .and_then(|t| t.check_id);
-        let result = self.commit(uid, user, new_gen, cfg);
+        let result = self.commit(uid, user, new_gen, cfg, None);
         drop(guard);
         self.fire_invalidate(uid, cancelled);
         result
@@ -658,14 +658,17 @@ impl<C: Clock, A: Authenticator> Engine<C, A> {
     /// Sign `cfg` (gen already set), publish the new generation durably, and
     /// only then return the serialized `config.json`. Publishing before
     /// returning the signature is what makes a crash fail closed (spec §7).
+    /// `approved` is the digest the review and the dialog showed, if any.
     fn commit(
         &self,
         uid: u32,
         user: &str,
         new_gen: u64,
         mut cfg: SignedConfig,
+        approved: Option<&[u8; 32]>,
     ) -> Result<Vec<u8>, EngineError> {
         cfg.gen = new_gen;
+        signs_what_was_shown(&cfg, approved)?;
         cfg.validate()?;
         // ensure_enrolled creates the key on first use and recovers a key-only
         // state; it never lowers a committed gen.
@@ -683,5 +686,42 @@ impl<C: Clock, A: Authenticator> Engine<C, A> {
         }
         self.store.publish_gen(uid, user, new_gen, &pubkey)?;
         Ok(bytes)
+    }
+}
+
+/// Refuses to sign bytes other than the ones whose code was shown.
+fn signs_what_was_shown(
+    cfg: &SignedConfig,
+    approved: Option<&[u8; 32]>,
+) -> Result<(), EngineError> {
+    match approved {
+        Some(d) if *d != digest_of(cfg) => Err(EngineError::Stale),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_document_whose_code_was_shown_is_signed() {
+        let mut cfg = SignedConfig {
+            v: relaunch_core::SIGNED_SCHEMA_VERSION,
+            uid: 1000,
+            user: "u".into(),
+            gen: 1,
+            pre_launch_ms: 0,
+            post_launch_ms: 0,
+            entries: vec![],
+        };
+        let shown = digest_of(&cfg);
+        assert!(signs_what_was_shown(&cfg, Some(&shown)).is_ok());
+        assert!(signs_what_was_shown(&cfg, None).is_ok());
+        cfg.pre_launch_ms = 1;
+        assert!(matches!(
+            signs_what_was_shown(&cfg, Some(&shown)),
+            Err(EngineError::Stale)
+        ));
     }
 }
