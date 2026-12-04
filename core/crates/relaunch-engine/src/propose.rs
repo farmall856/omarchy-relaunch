@@ -1187,7 +1187,7 @@ mod tests {
             )
             .unwrap();
         }
-        let mut env = Env::from_vars(|_| None, &relaunch_sys::paths::base_dirs());
+        let mut env = Env::from_vars(|_| None, &crate::env::sandbox_dirs(&root));
         env.state_root = Some(root.clone());
         (env, root)
     }
@@ -1232,7 +1232,7 @@ mod tests {
     fn a_sandboxed_config_dir_reads_no_store() {
         let named = Env::from_vars(
             |n| (n == "RELAUNCH_CONFIG_DIR").then(|| "/tmp/probe".into()),
-            &relaunch_sys::paths::base_dirs(),
+            &crate::env::sandbox_dirs(Path::new("/nonexistent/relaunch-test")),
         );
         assert_eq!(named.state_root, None);
     }

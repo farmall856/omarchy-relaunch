@@ -33,7 +33,10 @@ ENGINE="${1:?usage: restore-parity.sh [--live] ENGINE ANCHOR}"
 ANCHOR="${2:?usage: restore-parity.sh [--live] ENGINE ANCHOR}"
 ORACLE="$ROOT/tests/oracle/relaunch"
 S="$(mktemp -d)"
-trap 'rm -rf "$S"' EXIT
+# shellcheck source=tests/lib/isolate.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/isolate.sh"
+isolate "$S"
+trap isolate_cleanup EXIT
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 
 env_for() { # env_for <sandbox>: the environment both engines run in
@@ -41,7 +44,9 @@ env_for() { # env_for <sandbox>: the environment both engines run in
   printf '%s\0' RELAUNCH_CONFIG_DIR="$sb/cfg" RELAUNCH_HYPRLAND_LUA="$sb/hypr/hyprland.lua" \
     RELAUNCH_HYPR_CONF="$sb/hypr/hyprland.conf" RELAUNCH_PLUGIN_DIR="$sb/plugin" PREFIX="$sb/prefix" \
     RELAUNCH_ANCHOR_BIN="$ANCHOR" RELAUNCH_VERIFY_SLEEP=0 RELAUNCH_VERIFY_DEADLINE=0 RELAUNCH_VERIFY_INTERVAL=0
-  if ! $live; then
+  if $live; then
+    printf '%s\0' RELAUNCH_DATA_DIRS="$ISOLATE_REAL_DATA_DIRS" RELAUNCH_AUTOSTART="$sb/hypr/autostart.lua"
+  else
     printf '%s\0' HOME="$sb/home" HYPRCTL="$sb/hyprctl" RELAUNCH_DATA_DIRS="$sb/data1:$sb/data2" \
       RELAUNCH_CMDLINE_DIR="$sb/cmd" RELAUNCH_AUTOSTART="$sb/hypr/autostart.lua"
   fi
@@ -51,10 +56,11 @@ world() { # world <dir>: the differential world, two foots added, no config
   local w="$1"
   if $live; then
     mkdir -p "$w/cfg" "$w/hypr"
+    if [[ -f "$ISOLATE_REAL_AUTOSTART" ]]; then cp -- "$ISOLATE_REAL_AUTOSTART" "$w/hypr/autostart.lua"; fi
     return
   fi
   "$ROOT/tests/differential/world.sh" "$w"
-  rm -f "$w/cfg/config.json"
+  isolated_rm "$w/cfg/config.json"
   jq '. + [
     {"address":"0x21","pid":121,"class":"foot","initialClass":"foot","workspace":{"id":3},"floating":false,"xwayland":false},
     {"address":"0x22","pid":122,"class":"foot","initialClass":"foot","workspace":{"id":6},"floating":false,"xwayland":false},

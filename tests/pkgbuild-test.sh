@@ -10,7 +10,10 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 W="$(mktemp -d)"
-trap 'rm -rf "$W"' EXIT
+# shellcheck source=tests/lib/isolate.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/isolate.sh"
+isolate "$W"
+trap isolate_cleanup EXIT
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 mkdir -p "$W/src" "$W/pkg"
 ln -s "$ROOT" "$W/src/omarchy-relaunch"

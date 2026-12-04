@@ -8,7 +8,10 @@ set -euo pipefail
 unset RELAUNCH_RELAUNCHCTL
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 WORKDIR="$(mktemp -d)"
-trap 'rm -rf "$WORKDIR"' EXIT
+# shellcheck source=tests/lib/isolate.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/isolate.sh"
+isolate "$WORKDIR"
+trap isolate_cleanup EXIT
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
 
 LUAS=()

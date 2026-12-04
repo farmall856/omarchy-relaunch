@@ -621,7 +621,7 @@ mod tests {
             format!(r#"{{"uid":{uid},"gen":{committed}}}"#),
         )
         .unwrap();
-        let mut env = Env::from_vars(|_| None, &relaunch_sys::paths::base_dirs());
+        let mut env = Env::from_vars(|_| None, &crate::env::sandbox_dirs(&root));
         env.config_dir = root.join("config");
         env.config_dir_named = true;
         env.state_root = Some(root.join("state"));

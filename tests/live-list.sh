@@ -14,10 +14,14 @@ unset RELAUNCH_RELAUNCHCTL
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUST="${1:?usage: live-list.sh <rust engine>}"
 S="$(mktemp -d)"
-trap 'rm -rf "$S"' EXIT
+# shellcheck source=tests/lib/isolate.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/isolate.sh"
+isolate "$S"
+trap isolate_cleanup EXIT
 run() { # run <tag> <engine>
   local sb="$S/$1"; mkdir -p "$sb/cfg"
-  env RELAUNCH_CONFIG_DIR="$sb/cfg" RELAUNCH_HYPRLAND_LUA="$sb/hyprland.lua" \
+  if [[ -f "$ISOLATE_REAL_AUTOSTART" ]]; then cp -- "$ISOLATE_REAL_AUTOSTART" "$sb/autostart.lua"; fi
+  env RELAUNCH_CONFIG_DIR="$sb/cfg" RELAUNCH_DATA_DIRS="$ISOLATE_REAL_DATA_DIRS" RELAUNCH_AUTOSTART="$sb/autostart.lua" RELAUNCH_HYPRLAND_LUA="$sb/hyprland.lua" \
     RELAUNCH_HYPR_CONF="$sb/hyprland.conf" RELAUNCH_PLUGIN_DIR="$sb/plugin" PREFIX="$sb/prefix" \
     "$2" list --json | sed "s#$sb#<W>#g" >"$S/$1.json"
 }

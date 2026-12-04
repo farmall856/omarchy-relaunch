@@ -21,7 +21,11 @@
 #   the polkit rule, executed (authorize and purge: AUTH_SELF or NO)
 #   qmllint on the panel QML
 #   AGENTS.md is at most 150 lines and the docs it points to exist
-#   the live key store (/var/lib/omarchy-relaunch/<uid>) is unchanged by it all
+#   the live key store (/var/lib/omarchy-relaunch/<uid>) and the live config
+#   dir are unchanged by it all
+#   every step runs isolated: HOME and the four XDG_*_HOME in a temp root
+#   (tests/lib/isolate.sh, executed by tests/isolate-test.sh), and no Rust test
+#   reads the process's own XDG dirs
 #   lint (shellcheck) STRICT on the shell that ships (the `relaunch` shim,
 #   install.sh) and the test tooling; REPORT-ONLY on the bash oracle and the
 #   suite.
@@ -36,8 +40,25 @@ CORE="$ROOT/core"
 # The bash engine, kept as the differential oracle until it is retired.
 ORACLE="$ROOT/tests/oracle/relaunch"
 
+# The real config dir, read before isolating, to prove the gate leaves it alone.
+LIVE_CONFIG="$(getent passwd "$(id -u)" | cut -d: -f6)/.config/omarchy-relaunch"
+live_config() { # every entry's path, type, mode, size and content hash
+  if [[ -e "$LIVE_CONFIG" ]]; then
+    (cd "$LIVE_CONFIG" && find . -printf '%p %y %m %s\n' | sort && find . -type f -print0 | sort -z | xargs -0r sha256sum)
+  else
+    printf 'absent\n'
+  fi
+}
+LIVE_CONFIG_BEFORE="$(live_config)"
+
+GATE_ROOT="$(mktemp -d)"
+# shellcheck source=tests/lib/isolate.sh
+. "$ROOT/tests/lib/isolate.sh"
+isolate "$GATE_ROOT"
+trap isolate_cleanup EXIT
+
 # Shell that must stay shellcheck-clean.
-SHELLCHECK_STRICT=(relaunch install.sh git-init.sh tests/gate.sh tests/check-notices.sh tests/check-docs.sh tests/capture-test.sh tests/hooks-test.sh tests/install-test.sh tests/anchor-lua-test.sh tests/live-list.sh tests/differential.sh tests/differential/world.sh tests/restore-parity.sh tests/pkgbuild-test.sh packaging/boot-tools.sh packaging/pin-release.sh tests/boot-tools-test.sh)
+SHELLCHECK_STRICT=(relaunch install.sh git-init.sh tests/gate.sh tests/check-notices.sh tests/check-docs.sh tests/capture-test.sh tests/hooks-test.sh tests/install-test.sh tests/anchor-lua-test.sh tests/live-list.sh tests/differential.sh tests/differential/world.sh tests/restore-parity.sh tests/pkgbuild-test.sh packaging/boot-tools.sh packaging/pin-release.sh tests/boot-tools-test.sh tests/isolate-test.sh tests/lib/isolate.sh)
 # Reported, not enforced (see header).
 SHELLCHECK_REPORT=(tests/oracle/relaunch tests/relaunch-test.sh)
 
@@ -70,6 +91,13 @@ live_store() { # the store's public state and the key file's identity, or "absen
   fi
 }
 LIVE_STORE_BEFORE="$(live_store)"
+
+step "the isolation guard"
+"$ROOT/tests/isolate-test.sh"
+# Unit tests build their Env from sandbox_dirs(), never the process's XDG dirs.
+leaks="$(cd "$CORE" && grep -rnE 'paths::base_dirs\(\)|BaseDirectories::new\(\)|Env::from_process\(\)' crates/*/src crates/*/tests proptests/tests \
+  | grep -vE '^crates/relaunch-sys/src/paths\.rs:|^crates/relaunch-engine/src/main\.rs:|^crates/relaunch-engine/src/env\.rs:[0-9]+:( *&relaunch_sys::paths::base_dirs\(\),| *pub fn from_process\(\)| *let mut dirs = xdg::BaseDirectories::new\(\);)' || true)"
+[[ -z "$leaks" ]] || { printf 'a test reads the process XDG dirs:\n%s\n' "$leaks" >&2; exit 1; }
 
 step "cargo fmt --check"
 (cd "$CORE" && cargo fmt --all --check)
@@ -170,6 +198,11 @@ done
 
 step "AGENTS.md is short and its links resolve"
 "$ROOT/tests/check-docs.sh"
+
+step "the live config dir is untouched"
+[[ "$(live_config)" == "$LIVE_CONFIG_BEFORE" ]] \
+  || { printf 'the gate changed %s:\n%s\n' "$LIVE_CONFIG" "$(diff <(printf '%s\n' "$LIVE_CONFIG_BEFORE") <(live_config) | head -20)" >&2; exit 1; }
+printf '    %s: %s files\n' "$LIVE_CONFIG" "$(grep -c ' f ' <<<"$LIVE_CONFIG_BEFORE" || true)"
 
 step "the live key store is untouched"
 [[ "$(live_store)" == "$LIVE_STORE_BEFORE" ]] \

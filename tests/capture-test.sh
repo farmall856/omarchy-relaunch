@@ -14,7 +14,10 @@ RELAUNCH="$(realpath "$RELAUNCH")"
 ENGINE_IS_BASH=false
 [[ "$(head -c 64 "$RELAUNCH" 2>/dev/null | tr -d '\0')" == '#!'*bash* ]] && ENGINE_IS_BASH=true
 WORKDIR="$(mktemp -d)"
-trap 'rm -rf "$WORKDIR"' EXIT
+# shellcheck source=tests/lib/isolate.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/isolate.sh"
+isolate "$WORKDIR"
+trap isolate_cleanup EXIT
 
 fail() {
   printf 'FAIL: %s\n' "$1" >&2

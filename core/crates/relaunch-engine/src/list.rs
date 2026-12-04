@@ -416,7 +416,7 @@ mod tests {
                 "PATH" => Some("/usr/bin:/bin".into()),
                 _ => None,
             },
-            &relaunch_sys::paths::base_dirs(),
+            &crate::env::sandbox_dirs(&dir),
         );
         let ok = |source: &str, signed: bool| {
             let mut m = Map::new();

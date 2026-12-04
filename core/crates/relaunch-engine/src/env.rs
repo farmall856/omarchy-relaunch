@@ -246,6 +246,23 @@ fn fixture(_nonempty: &impl Fn(&str) -> Option<OsString>, _name: &str) -> Option
     None
 }
 
+/// XDG dirs entirely under `root`, for tests: never the process's own.
+#[cfg(test)]
+pub(crate) fn sandbox_dirs(root: &Path) -> xdg::BaseDirectories {
+    let xdg = root.join("xdg");
+    let mut dirs = xdg::BaseDirectories::new();
+    dirs.shared_prefix = PathBuf::new();
+    dirs.user_prefix = PathBuf::new();
+    dirs.data_home = Some(xdg.join("data"));
+    dirs.config_home = Some(xdg.join("config"));
+    dirs.cache_home = Some(xdg.join("cache"));
+    dirs.state_home = Some(xdg.join("state"));
+    dirs.data_dirs = vec![xdg.join("data-dirs")];
+    dirs.config_dirs = vec![xdg.join("config-dirs")];
+    dirs.runtime_dir = None;
+    dirs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,7 +277,10 @@ mod tests {
     }
 
     fn env(pairs: &[(&str, &str)]) -> Env {
-        Env::from_vars(vars(pairs), &xdg::BaseDirectories::new())
+        Env::from_vars(
+            vars(pairs),
+            &sandbox_dirs(Path::new("/nonexistent/relaunch-test")),
+        )
     }
 
     #[test]

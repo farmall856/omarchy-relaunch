@@ -17,7 +17,10 @@ RELAUNCH="$(realpath "$RELAUNCH")"
 ENGINE_IS_BASH=false
 [[ "$(head -c 64 "$RELAUNCH" 2>/dev/null | tr -d '\0')" == '#!'*bash* ]] && ENGINE_IS_BASH=true
 WORKDIR="$(mktemp -d)"
-trap 'rm -rf "$WORKDIR"' EXIT
+# shellcheck source=tests/lib/isolate.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/isolate.sh"
+isolate "$WORKDIR"
+trap isolate_cleanup EXIT
 LUABIN="$(command -v lua5.4 || command -v lua || true)"
 [[ -n "$LUABIN" ]] || { printf 'FAIL: lua is required\n' >&2; exit 1; }
 
@@ -30,7 +33,7 @@ fail() {
 T=""
 sandbox() {
   T="$WORKDIR/$1"
-  rm -rf "$T"; mkdir -p "$T/cfg"
+  isolated_rm "$T"; mkdir -p "$T/cfg"
   printf '%s\n' '-- Extra autostart processes.' 'o.launch_on_start("sunsetr")' >"$T/autostart.lua"
   printf '%s\n' 'require("hypr.autostart")' >"$T/hyprland.lua"
   # The installed anchor (a fixtures build trusts our uid in place of root).
@@ -203,7 +206,7 @@ done
 rl ensure-hooks >/dev/null 2>&1
 hook="$(grep -F 'omarchy-relaunch/relaunch.lua' "$T/hyprland.lua")"
 bootload() {
-  rm -f "$T/mark"
+  isolated_rm "$T/mark"
   env HOME="$T/home" MARK="$T/mark" "$@" "$LUABIN" -e "$hook" >/dev/null 2>&1 || true
   cat "$T/mark" 2>/dev/null || printf 'none'
 }
@@ -238,7 +241,7 @@ cmp -s "$T/hyprland.before" "$T/dotfiles/hyprland.lua" || fail "uninstall must r
 
 # --- Relaunch's files are private from creation; the user's keep their modes
 sandbox modes
-rm -rf "$T/cfg"
+isolated_rm "$T/cfg"
 chmod 0644 "$T/hyprland.lua"; chmod 0664 "$T/autostart.lua"
 cp "$T/hyprland.lua" "$T/hyprland.before"
 ( umask 000; rl ensure-hooks >/dev/null 2>&1 )
@@ -314,7 +317,7 @@ mv "$T/anchor-bin" "$T/anchor-bin.real"; refused "a missing relaunch-anchor"; mv
 chmod 0775 "$T/anchor-bin"; refused "a group-writable relaunch-anchor"; chmod 0755 "$T/anchor-bin"
 anchorline="pcall(dofile, \"$T/anchor.lua\")"
 for a in "" --anchor; do
-  cp "$T/hyprland.legacy" "$T/hyprland.lua"; rm -rf "$T/cfg"; cp -a "$T/cfg.legacy" "$T/cfg"
+  cp "$T/hyprland.legacy" "$T/hyprland.lua"; isolated_rm "$T/cfg"; cp -a "$T/cfg.legacy" "$T/cfg"
   # shellcheck disable=SC2086 # $a is one word or none
   rl ensure-hooks $a >/dev/null 2>&1 || fail "ensure-hooks $a must wire the installed anchor"
   [[ "$(cat "$T/hyprland.lua")" == "require(\"hypr.autostart\")"$'\n'"-- omarchy-relaunch"$'\n'"$anchorline" ]] \

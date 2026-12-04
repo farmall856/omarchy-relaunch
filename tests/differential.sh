@@ -47,7 +47,10 @@ $live && [[ -z "$ENGINE_B" ]] && { printf -- '--live needs two engines\n' >&2; e
 [[ -x "$ANCHOR_BIN" ]] || { printf 'build the anchor first: %s\n' "$ANCHOR_BIN" >&2; exit 2; }
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+# shellcheck source=tests/lib/isolate.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/isolate.sh"
+isolate "$WORK"
+trap isolate_cleanup EXIT
 
 # --- cases -------------------------------------------------------------------
 # One JSON object per case: {name, args, stdin?}. Window-derived probe cases are
@@ -237,11 +240,16 @@ tree_digest() { # tree_digest <dir> ; content hashed after mask()
     done)
 }
 
+live_reads() { # live_reads <sandbox>: a copy of the real autostart.lua to read
+  if [[ -f "$ISOLATE_REAL_AUTOSTART" ]]; then cp -- "$ISOLATE_REAL_AUTOSTART" "$1/autostart.lua"; fi
+}
+
 observe() { # observe <engine> <case-json> <outfile> ; fixture mode
   local engine="$1" case="$2" obs="$3" sb rc=0
   sb="$(mktemp -d "$WORK/sb.XXXXXX")"
   if $live; then
     mkdir -p "$sb/cfg"
+    live_reads "$sb"
   else
     "$DIFF_DIR/world.sh" "$sb"
     stub_hyprctl "$sb.hyprctl" "$sb/clients.json"
@@ -260,12 +268,13 @@ observe() { # observe <engine> <case-json> <outfile> ; fixture mode
     RELAUNCH_ANCHOR_BIN="$ANCHOR_BIN" RELAUNCH_ANCHOR_LUA="$sb.anchor/anchor.lua"
     RELAUNCH_VERIFY_SLEEP=0 RELAUNCH_VERIFY_DEADLINE=0 RELAUNCH_VERIFY_INTERVAL=0
   )
-  # Live mode reads the real hyprctl, /proc, XDG dirs and autostart.lua, but every
+  # Live mode reads the real hyprctl, /proc and data dirs, and a copy of autostart.lua; every
   # WRITE target is sandboxed: list/ensure-hooks rewrite hyprland.lua, the loader
   # and the engine copy, and the live ones must never be touched.
   $live && env+=(
     RELAUNCH_HYPRLAND_LUA="$sb/hyprland.lua" RELAUNCH_HYPR_CONF="$sb/hyprland.conf"
     RELAUNCH_PLUGIN_DIR="$sb/plugin" PREFIX="$sb/prefix"
+    RELAUNCH_DATA_DIRS="$ISOLATE_REAL_DATA_DIRS" RELAUNCH_AUTOSTART="$sb/autostart.lua"
   )
   $live || env+=(
     HOME="$sb/home" HYPRCTL="$sb.hyprctl"
@@ -310,7 +319,7 @@ observe() { # observe <engine> <case-json> <outfile> ; fixture mode
       tree_digest "$sb" | sed -E "s#${sb//#/\\#}#<W>#g"
     fi
   } >"$obs"
-  rm -rf "$sb" "$sb.out" "$sb.err" "$sb.hyprctl" "$sb.anchor"
+  isolated_rm "$sb" "$sb.out" "$sb.err" "$sb.hyprctl" "$sb.anchor"
 }
 
 case_file() { printf '%s' "$1" | sed -E 's/[^A-Za-z0-9._:-]/_/g'; }

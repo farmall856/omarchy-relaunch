@@ -14,7 +14,10 @@ RELAUNCH="$(realpath "$RELAUNCH")"
 ENGINE_IS_BASH=false
 [[ "$(head -c 64 "$RELAUNCH" 2>/dev/null | tr -d '\0')" == '#!'*bash* ]] && ENGINE_IS_BASH=true
 WORKDIR="$(mktemp -d)"
-trap 'rm -rf "$WORKDIR"' EXIT
+# shellcheck source=tests/lib/isolate.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/isolate.sh"
+isolate "$WORKDIR"
+trap isolate_cleanup EXIT
 
 fail() {
   printf 'FAIL: %s\n' "$1" >&2
@@ -728,7 +731,7 @@ assert_not_contains "$(cat "$RELAUNCH_CONFIG_DIR/rules.lua")" 'o.window'
 jq -e '.skipOnce == true' "$RELAUNCH_CONFIG_DIR/config.json" >/dev/null || fail "save dropped skipOnce"
 [[ -f "$RELAUNCH_CONFIG_DIR/skip-once" ]] || fail "save removed skip-once file"
 assert_not_contains "$(cat "$RELAUNCH_CONFIG_DIR/rules.lua")" 'o.window'
-rm -f "$RELAUNCH_CONFIG_DIR/skip-once"
+isolated_rm "$RELAUNCH_CONFIG_DIR/skip-once"
 "$RELAUNCH" boot
 [[ -f "$RELAUNCH_CONFIG_DIR/skip-once" ]] && fail "skip-once not consumed"
 jq -e '.skipOnce == true' "$RELAUNCH_CONFIG_DIR/config.json" >/dev/null && fail "skipOnce left armed after boot"
@@ -1370,7 +1373,7 @@ out="$("$RELAUNCH" save --json)"
 # /foo/bar and /foo_bar encode identically. Refuse to pick one.
 [[ "$(wsrc 'brave-example.com__foo_bar-Default')" == "cmdline" ]] \
   || fail "an ambiguous identity must not resolve, got $(wsrc 'brave-example.com__foo_bar-Default')"
-rm -f "$WA_USER/Collide App.desktop"
+isolated_rm "$WA_USER/Collide App.desktop"
 
 fi
 
@@ -1497,7 +1500,7 @@ out="$("$RELAUNCH" save --json)"
 # fixture); the point is that it must NOT pick one of the two launchers.
 [[ "$(jq -r '.entries[0].execSource' <<<"$out")" != "desktop-file" ]] \
   || fail "port and no-port URLs collide in Chromium and must be ambiguous, got $(jq -r '.entries[0].exec' <<<"$out")"
-rm -f "$WB/Unported.desktop"
+isolated_rm "$WB/Unported.desktop"
 
 # (3) Masking keys on the case-sensitive XDG id, not a lowercased basename.
 printf '%s\n' '[Desktop Entry]' 'Name=Upper' 'Exec=omarchy-launch-webapp https://upper.example.com' 'Type=Application' >"$WB/Foo.desktop"
@@ -1516,7 +1519,7 @@ out="$("$RELAUNCH" save --json)"
   || fail "Foo.desktop and foo.desktop are distinct ids and must not mask each other"
 [[ "$(pex 'brave-lower.example.com__-Default')" == "gio launch $WB/foo.desktop" ]] \
   || fail "case-distinct desktop ids must both resolve"
-rm -f "$WB/Foo.desktop" "$WB/foo.desktop"
+isolated_rm "$WB/Foo.desktop" "$WB/foo.desktop"
 # A nested file claims the id dir-name, per XDG.
 mkdir -p "$WB/sub"
 printf '%s\n' '[Desktop Entry]' 'Name=Nested' 'Exec=omarchy-launch-webapp https://nested.example.com' 'Type=Application' >"$WB/sub/bar.desktop"
@@ -1647,7 +1650,7 @@ EOF
   || fail "last-session --diff must survive the hook removal"
 unset FAKE_MONITORS
 # With no snapshot at all, the error must point at a command that exists.
-rm -f "$RELAUNCH_CONFIG_DIR/last-session.json"
+isolated_rm "$RELAUNCH_CONFIG_DIR/last-session.json"
 err="$("$RELAUNCH" last-session 2>&1 || true)"
 assert_not_contains "$err" "snapshot-hook"
 assert_contains "$err" "relaunch snapshot"
@@ -1750,7 +1753,7 @@ EOF
 out="$("$RELAUNCH" save --json)"
 [[ "$(jq -r '.entries[0].execSource' <<<"$out")" != "desktop-file" ]] \
   || fail "a scheme-less Exec URL must not produce a web-app identity, got $(rex 'brave-example.com__app-Default')"
-rm -f "$RFC/Schemeless.desktop"
+isolated_rm "$RFC/Schemeless.desktop"
 unset RELAUNCH_DATA_DIRS
 unset RELAUNCH_CMDLINE_DIR
 
@@ -1951,7 +1954,7 @@ chmod +x "$WORKDIR/hyprctl-grow"
 cat >"$WORKDIR/grow-late.json" <<'EOF'
 [{"address":"0xL","class":"slowapp","initialClass":"slowapp","pid":3100,"floating":false,"workspace":{"id":7}}]
 EOF
-rm -f "$WORKDIR/grow.count"
+isolated_rm "$WORKDIR/grow.count"
 cat >"$RELAUNCH_CONFIG_DIR/config.json" <<'EOF'
 {"staggerSeconds":0,"entries":[
   {"class":"slowapp","workspace":7,"exec":"true","execSource":"guess","enabled":true}
@@ -2042,7 +2045,7 @@ jq -e '.entries' "$SYM/dotfiles/config.json" >/dev/null \
 # A dangling symlink writes through to the named target rather than being
 # replaced by a regular file. Exercised on the files this change owns:
 # overrides.json (ensure_file_with) and config.json (atomic_write).
-rm -rf "$SYM/dangle"; mkdir -p "$SYM/dangle" "$SYM/cfg2"
+isolated_rm "$SYM/dangle"; mkdir -p "$SYM/dangle" "$SYM/cfg2"
 ln -sf "$SYM/dangle/overrides-not-there.json" "$SYM/cfg2/overrides.json"
 ln -sf "$SYM/dangle/config-not-there.json" "$SYM/cfg2/config.json"
 ( export RELAUNCH_CONFIG_DIR="$SYM/cfg2" RELAUNCH_AUTOSTART="$SYM/autostart.lua" \
@@ -2061,7 +2064,7 @@ jq -e '.entries' "$SYM/dangle/config-not-there.json" >/dev/null \
 # A symlink chain resolves all the way to the final file. The write must
 # actually MUTATE the final target, or the assertion only proves a
 # pre-created file still exists -- which passes with the resolver removed.
-rm -rf "$SYM/cfg3"; mkdir -p "$SYM/cfg3" "$SYM/chaintarget"
+isolated_rm "$SYM/cfg3"; mkdir -p "$SYM/cfg3" "$SYM/chaintarget"
 printf '{}\n' >"$SYM/chaintarget/real-overrides.json"
 cat >"$SYM/cfg3/config.json" <<'EOF'
 {"staggerSeconds":0,"entries":[
@@ -2086,7 +2089,7 @@ fi
 # Plain redirection follows a symlink but still fails when the target's
 # directory is absent -- the ordinary "dotfiles repo not cloned yet" shape.
 MP="$WORKDIR/missingparent"
-rm -rf "$MP"; mkdir -p "$MP/cfg"
+isolated_rm "$MP"; mkdir -p "$MP/cfg"
 ln -s "$MP/dotfiles/rl/relaunch.lua" "$MP/cfg/relaunch.lua"
 ln -s "$MP/dotfiles/rl/overrides.json" "$MP/cfg/overrides.json"
 ( export RELAUNCH_CONFIG_DIR="$MP/cfg" RELAUNCH_AUTOSTART="$MP/autostart.lua" \
@@ -2108,7 +2111,7 @@ jq -e 'type == "object"' "$MP/dotfiles/rl/overrides.json" >/dev/null \
 # user path. Both go through rewrite_through_link now, and this proves the
 # link and the mode survive a FILTER rewrite, not just an atomic_write.
 BP="$WORKDIR/bypass"
-rm -rf "$BP"; mkdir -p "$BP/dotfiles" "$BP/cfg"
+isolated_rm "$BP"; mkdir -p "$BP/dotfiles" "$BP/cfg"
 printf '%s\n' '# keep me' "source = $BP/cfg/relaunch.conf" '# omarchy-relaunch' '# also keep' \
   >"$BP/dotfiles/hyprland.conf"
 ln -sf "$BP/dotfiles/hyprland.conf" "$BP/hyprland.conf"
@@ -2169,7 +2172,7 @@ modeenv() {
     "$RELAUNCH" "$@"
 }
 modemodes() { stat -c '%a %n' "$MODE/cfg"/* 2>/dev/null | sed "s#$MODE/cfg/##"; }
-rm -rf "$MODE"; mkdir -p "$MODE"
+isolated_rm "$MODE"; mkdir -p "$MODE"
 printf '%s\n' 'require("hypr.autostart")' >"$MODE/hyprland.lua"
 printf '%s\n' 'o.launch_on_start("sunsetr")' >"$MODE/autostart.lua"
 chmod 0644 "$MODE/hyprland.lua"; chmod 0664 "$MODE/autostart.lua"
@@ -2223,7 +2226,7 @@ cmp -s "$MODE/autostart.before" "$MODE/autostart.lua" \
 # the window where the file was readable is exactly what must not exist.
 # boot, drop and snapshot all skip ensure_hooks, so nothing repairs the mode
 # behind them -- what these see is what creation produced.
-rm -rf "$MODE"; mkdir -p "$MODE"
+isolated_rm "$MODE"; mkdir -p "$MODE"
 ( umask 000
   # drop creates the config dir and overrides.json on its way to failing.
   modeenv drop --class nothing-here >/dev/null 2>&1 || true )
@@ -2247,7 +2250,7 @@ chmod 600 "$MODE/cfg/config.json"
 # bare mkdir and so took the ambient umask: under 022 a fresh install got a
 # 0755 directory until some later ensure_hooks tightened it. Deliberately not
 # ensure-hooks here -- that would tighten the directory and hide the defect.
-rm -rf "$MODE/cfg"
+isolated_rm "$MODE/cfg"
 ( umask 022; modeenv snapshot >/dev/null 2>&1 )
 [[ "$(stat -c '%a' "$MODE/cfg")" == "700" ]] \
   || fail "a write before ensure-hooks must still create the dir 0700, got $(stat -c '%a' "$MODE/cfg")"
@@ -2270,7 +2273,7 @@ fi
 if $ENGINE_IS_BASH; then  # RETIRED by D-P4 (the bash self-install (the engine ships root-owned)).
 # The Rust engine's coverage of what this section checks: tests/hooks-test.sh (the loader names $PREFIX/bin/relaunch).
 CANON="$WORKDIR/canonical"
-rm -rf "$CANON"; mkdir -p "$CANON/cfg" "$CANON/plugin" "$CANON/prefix/bin" "$CANON/checkout"
+isolated_rm "$CANON"; mkdir -p "$CANON/cfg" "$CANON/plugin" "$CANON/prefix/bin" "$CANON/checkout"
 ln -s "$RELAUNCH" "$CANON/prefix/bin/relaunch"
 cp "$RELAUNCH" "$CANON/plugin/relaunch"
 cp "$RELAUNCH" "$CANON/checkout/relaunch"
@@ -2286,7 +2289,7 @@ canonrun() {
 # Whichever copy generates it, the loader names the same engine.
 canonloader=""
 for copy in "$RELAUNCH" "$CANON/plugin/relaunch" "$CANON/checkout/relaunch"; do
-  rm -f "$CANON/cfg/relaunch.lua"
+  isolated_rm "$CANON/cfg/relaunch.lua"
   canonrun "$copy" ensure-hooks >/dev/null 2>&1
   line="$(grep -F 'o.exec_on_start' "$CANON/cfg/relaunch.lua")"
   [[ "$line" == *"$CANON/prefix/bin/relaunch boot"* ]] \
@@ -2298,7 +2301,7 @@ for copy in "$RELAUNCH" "$CANON/plugin/relaunch" "$CANON/checkout/relaunch"; do
 done
 
 # A source checkout is not an install and must not overwrite the engine.
-rm -f "$CANON/prefix/bin/relaunch"
+isolated_rm "$CANON/prefix/bin/relaunch"
 printf '#!/usr/bin/env bash\n# the user installed engine\n' >"$CANON/prefix/bin/relaunch"
 chmod 0755 "$CANON/prefix/bin/relaunch"
 cp "$CANON/prefix/bin/relaunch" "$CANON/installed.before"
@@ -2317,14 +2320,14 @@ cmp -s "$CANON/plugin/relaunch" "$CANON/prefix/bin/relaunch" \
   || fail "the installed engine must stay executable, got $(stat -c '%a' "$CANON/prefix/bin/relaunch")"
 
 # Deleting the checkout that generated the loader leaves boot working.
-rm -f "$CANON/cfg/relaunch.lua"
+isolated_rm "$CANON/cfg/relaunch.lua"
 canonrun "$CANON/checkout/relaunch" ensure-hooks >/dev/null 2>&1
-rm -rf "$CANON/checkout"
+isolated_rm "$CANON/checkout"
 booted="$(grep -oE '"[^"]+/relaunch boot"' "$CANON/cfg/relaunch.lua" | tr -d '"')"
 booted="${booted% boot}"
 [[ -x "$booted" ]] \
   || fail "boot must still point at an executable engine after the checkout is gone: $booted"
-rm -rf "$CANON"
+isolated_rm "$CANON"
 
 fi
 
@@ -2342,7 +2345,7 @@ obrun() {
     RELAUNCH_VERIFY_SLEEP=0 RELAUNCH_VERIFY_DEADLINE=0 RELAUNCH_VERIFY_INTERVAL=0 \
     "$RELAUNCH" "$@"
 }
-rm -rf "$OB"; mkdir -p "$OB/cfg"
+isolated_rm "$OB"; mkdir -p "$OB/cfg"
 printf '%s\n' 'require("hypr.autostart")' >"$OB/hyprland.lua"
 echo '[]' >"$FAKE_CLIENTS"
 obrun ensure-hooks >/dev/null 2>&1
@@ -2426,7 +2429,7 @@ EOF
 # A startup row and a relaunch row share a class here. Each keeps its own
 # execOk, execSource and unverified.
 DEC="$WORKDIR/decorate"
-rm -rf "$DEC"; mkdir -p "$DEC/cfg" "$DEC/nocmd"
+isolated_rm "$DEC"; mkdir -p "$DEC/cfg" "$DEC/nocmd"
 decrun() {
   env RELAUNCH_CONFIG_DIR="$DEC/cfg" RELAUNCH_AUTOSTART="$DEC/autostart.lua" \
     RELAUNCH_HYPRLAND_LUA="$DEC/hyprland.lua" RELAUNCH_HYPR_CONF="$DEC/hyprland.conf" \

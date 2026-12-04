@@ -391,7 +391,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let uid = relaunch_sys::current_uid().to_string();
         std::fs::create_dir_all(root.join("state").join(&uid)).unwrap();
-        let mut env = Env::from_vars(|_| None, &relaunch_sys::paths::base_dirs());
+        let mut env = Env::from_vars(|_| None, &crate::env::sandbox_dirs(&root));
         env.relaunchctl = root.join("absent");
         env.state_root = Some(root.join("state"));
         assert!(purge(&env).unwrap_err().contains("relaunchctl is missing"));

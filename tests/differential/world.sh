@@ -9,7 +9,10 @@
 # share an identity (ambiguity), and a user override that masks a system id.
 set -euo pipefail
 W="${1:?world dir}"
-rm -rf "$W"
+# shellcheck source=tests/lib/isolate.sh
+. "$(dirname "${BASH_SOURCE[0]}")/../lib/isolate.sh"
+isolate_check
+isolated_rm "$W"
 mkdir -p "$W"/{data1/applications,data2/applications,cmd,cfg,hypr}
 
 desk() { # desk <dir> <file> <lines...>

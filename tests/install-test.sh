@@ -21,7 +21,10 @@ for b in relaunch relaunchctl relaunch-anchor; do
   [[ -x "$REL/$b" ]] || fail "$REL/$b is missing (cargo build --release)"
 done
 WORKDIR="$(mktemp -d)"
-trap 'chmod -R u+rwx "$WORKDIR" 2>/dev/null; rm -rf "$WORKDIR"' EXIT
+# shellcheck source=tests/lib/isolate.sh
+. "$(dirname "${BASH_SOURCE[0]}")/lib/isolate.sh"
+isolate "$WORKDIR"
+trap isolate_cleanup EXIT
 
 LEGACY_HOOK='local _c = os.getenv("XDG_CONFIG_HOME"); if _c == nil or _c == "" then _c = os.getenv("HOME") .. "/.config" end; local _rl = _c .. "/omarchy-relaunch/relaunch.lua"; local _f = io.open(_rl); if _f then _f:close(); dofile(_rl) end'
 
@@ -113,10 +116,10 @@ done
 
 # --- the shim without its engine removes this user's part, and only then. A
 # copy with both system paths replaced: the real ones may be installed here.
-SH="$(mktemp -d)"
+SH="$(mktemp -d "$WORKDIR/shim.XXXXXX")"
 HOOK='pcall(dofile, "/usr/share/omarchy-relaunch/anchor.lua")'
 shim_home() { # shim_home <hyprland.lua before wiring>: a wired HOME
-  rm -rf "$SH/h"
+  isolated_rm "$SH/h"
   mkdir -p "$SH/h/.config/hypr" "$SH/h/dots" "$SH/h/.config/omarchy-relaunch/launchers" \
     "$SH/h/.config/omarchy/plugins/io.github.laytonf.relaunch" "$SH/h/.local/bin"
   printf '%b' "$1" >"$SH/before"
@@ -147,7 +150,7 @@ if shim uninstall --yes >/dev/null 2>"$SH/err"; then fail "the shim must not rep
 grep -q "sudo rm -rf $SH/state/$UID" "$SH/err" || fail "the shim must say how to delete the key"
 [[ -d "$SH/h/.config/omarchy-relaunch" ]] || fail "a refused teardown must remove nothing"
 cmp -s "$SH/wired" "$SH/h/dots/h.lua" || fail "a refused teardown must not edit hyprland.lua"
-rm -rf "$SH/state"
+isolated_rm "$SH/state"
 # A relative XDG_CONFIG_HOME names nothing.
 shim_home '-- mine\n'; mkdir -p "$SH/cwd/rel/omarchy-relaunch"
 (cd "$SH/cwd" && env -i HOME="$SH/h" XDG_CONFIG_HOME=rel PATH=/usr/bin:/bin "$SH/h/.local/bin/relaunch" uninstall --yes) >/dev/null
@@ -160,7 +163,7 @@ shim uninstall --yes >/dev/null
 cmp -s "$SH/before" "$SH/h/dots/h.lua" || fail "the shim must remove exactly Relaunch's lines: $(cat "$SH/h/dots/h.lua")"
 shim_home '-- mine\n'; printf '#!/bin/sh\necho "engine $*"\n' >"$SH/engine"; chmod +x "$SH/engine"
 [[ "$(shim uninstall --yes)" == 'engine uninstall --yes' && -d "$SH/h/.config/omarchy-relaunch" ]] || fail "an installed engine must do the uninstall"
-rm -rf "$SH"
+isolated_rm "$SH"
 printf '    shim: without the engine, uninstall restores hyprland.lua and removes the files of this user\n'
 
 printf 'ok %s\n' "$(basename "$0")"
