@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# The repo's one gate (~/Projects/knowledge/testing.md). Exits non-zero on any
+# failure.
+#
+#   tests/gate.sh   lint, unit, property, fixture, differential and live checks
+#   tests/tla.sh    every TLC config in docs/tla against docs/tla/expected.txt
+#   cargo-mutants   on the Rust lines changed since GATE_BASE (default: the
+#                   upstream branch, else main); every missed mutant must be
+#                   killed or explained in docs/mutants-explained.txt
+#
+# GATE_SKIP_MUTANTS=1 skips the mutation step (say so in any report).
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+MUTANTS_VERSION=27.1.0
+REAL_HOME="$(getent passwd "$(id -u)" | cut -d: -f6)"
+step() { printf '\n==> %s\n' "$1"; }
+GATE_ROOT="$(mktemp -d)"
+# shellcheck source=tests/lib/isolate.sh
+. "$ROOT/tests/lib/isolate.sh"
+isolate "$GATE_ROOT"
+trap isolate_cleanup EXIT
+start=$SECONDS
+
+"$ROOT/tests/gate.sh"
+
+step "TLC configs against docs/tla/expected.txt"
+"$ROOT/tests/tla.sh"
+
+step "mutation testing on changed Rust"
+if [[ "${GATE_SKIP_MUTANTS:-}" == 1 ]]; then
+  printf '    SKIPPED (GATE_SKIP_MUTANTS=1)\n'
+else
+  base="${GATE_BASE:-}"
+  [[ -n "$base" ]] || base="$(git -C "$ROOT" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || echo main)"
+  mb="$(git -C "$ROOT" merge-base HEAD "$base")"
+  out="$ROOT/.gate"
+  rm -rf -- "$out"
+  mkdir -p "$out/tmp"
+  git -C "$ROOT/core" diff --relative --src-prefix=a/ --dst-prefix=b/ "$mb" -- 'crates/*.rs' >"$out/changes.diff"
+  if [[ ! -s "$out/changes.diff" ]]; then
+    printf '    no Rust changed since %s (%s)\n' "$base" "${mb:0:9}"
+  else
+    mutants="${MUTANTS_BIN:-$(command -v cargo-mutants || echo "$REAL_HOME/.local/share/cargo-tools/bin/cargo-mutants")}"
+    [[ -x "$mutants" ]] || { printf 'cargo-mutants %s is not installed: cargo install --locked cargo-mutants@=%s --root ~/.local/share/cargo-tools\n' "$MUTANTS_VERSION" "$MUTANTS_VERSION" >&2; exit 1; }
+    got="$("$mutants" mutants --version | cut -d' ' -f2)"
+    [[ "$got" == "$MUTANTS_VERSION" ]] || { printf 'cargo-mutants is %s; the gate pins %s\n' "$got" "$MUTANTS_VERSION" >&2; exit 1; }
+    printf '    since %s (%s), cargo-mutants %s\n' "$base" "${mb:0:9}" "$got"
+    # The copies and their targets are large: on disk, not in the tmpfs.
+    rc=0
+    (cd "$ROOT/core" && TMPDIR="$out/tmp" nice -n 10 "$mutants" mutants --in-diff "$out/changes.diff" \
+      --jobs "${GATE_MUTANTS_JOBS:-3}" --output "$out" --no-shuffle) >"$out/run.log" 2>&1 || rc=$?
+    tail -3 "$out/run.log" | sed 's/^/    /'
+    missed="$out/mutants.out/missed.txt"
+    # 0: all caught; 2: some missed; 3: timeouts; anything else is a broken run.
+    [[ "$rc" == 0 || "$rc" == 2 || "$rc" == 3 ]] || { printf 'cargo-mutants failed (exit %s); see %s\n' "$rc" "$out/run.log" >&2; exit 1; }
+    unexplained="$(sed -E 's/^([^:]+):[0-9]+:[0-9]+: /\1: /' "$missed" 2>/dev/null | sort -u \
+      | comm -23 - <(sed -E 's/[[:space:]]+#.*$//; /^$/d' "$ROOT/docs/mutants-explained.txt" 2>/dev/null | sort -u) || true)"
+    if [[ -n "$unexplained" ]]; then
+      printf 'missed mutants, neither killed nor explained in docs/mutants-explained.txt:\n%s\n' "$unexplained" >&2
+      exit 1
+    fi
+    if [[ -s "$out/mutants.out/timeout.txt" ]]; then
+      printf 'mutants that timed out (counted as caught):\n' && sed 's/^/    /' "$out/mutants.out/timeout.txt"
+    fi
+  fi
+fi
+
+printf '\nbin/gate: ok in %ss\n' "$((SECONDS - start))"

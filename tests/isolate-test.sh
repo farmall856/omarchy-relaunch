@@ -66,10 +66,14 @@ refused "a home linked out of the root" "HOME=$W/r5/home is outside" bash -c '. 
 
 # --- isolated_rm deletes only inside the root
 mkdir -p "$W/r2"
-for target in "$W/canary" "$W/r2/../canary" "$W/r2" "$W/r2/" "$W/r2/link-out/omarchy-relaunch"; do
+for target in "$W/canary" "$W/r2/../canary" "$W/r2" "$W/r2/" "$W/r2/link-out/omarchy-relaunch" "$W/r2/link-out/"; do
   [[ -e "$W/r2/link-out" ]] || ln -s "$W/canary" "$W/r2/link-out"
   refused "isolated_rm $target" "refusing to delete" bash -c '. "$1"; isolate "$2"; isolated_rm "$3"' _ "$LIB" "$W/r2" "$target"
 done
+# a link inside the root is removed itself; its target outside is kept
+bash -c '. "$1"; isolate "$2"; isolated_rm "$2/link-out"' _ "$LIB" "$W/r2" || fail "isolated_rm refused a link inside the root"
+[[ ! -L "$W/r2/link-out" ]] || fail "isolated_rm kept the link"
+canary_intact "isolated_rm of a link out"
 refused "isolated_rm before isolate" "isolated_rm before isolate" bash -c '. "$1"; isolated_rm "$2"' _ "$LIB" "$W/canary"
 
 # --- isolate moves all five, overriding whatever was inherited, and the

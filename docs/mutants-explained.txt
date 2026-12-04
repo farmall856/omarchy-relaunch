@@ -1,0 +1,2 @@
+# Missed mutants that are not bugs in the tests: "<file>: <mutant>  # why".
+# bin/gate fails on any missed mutant in changed code that is not listed here.

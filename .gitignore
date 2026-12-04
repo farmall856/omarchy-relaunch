@@ -10,3 +10,4 @@
 # Local generated artifacts (belong in ~/.config, never committed)
 relaunch.conf
 config.json
+/.gate/

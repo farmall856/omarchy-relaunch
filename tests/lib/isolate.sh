@@ -50,11 +50,20 @@ isolate_check() { # every variable resolves inside ISOLATE_ROOT
   done
 }
 
+isolate_rm_target() { # what rm -rf <path> deletes: a final symlink itself, not its target
+  local p="$1"
+  if [[ "$p" == */ || "$p" == */. || "$p" == */.. || "$p" == . || "$p" == .. ]]; then
+    realpath -m -- "$p"
+  else
+    printf '%s/%s\n' "$(realpath -m -- "$(dirname -- "$p")")" "$(basename -- "$p")"
+  fi
+}
+
 isolated_rm() {
   local p
   [[ -n "${ISOLATE_ROOT:-}" ]] || isolate_die "isolated_rm before isolate"
   for p in "$@"; do
-    isolate_inside "$p" "$ISOLATE_ROOT" || isolate_die "refusing to delete $p: outside $ISOLATE_ROOT"
+    [[ "$(isolate_rm_target "$p")" == "$ISOLATE_ROOT"/* ]] || isolate_die "refusing to delete $p: outside $ISOLATE_ROOT"
   done
   rm -rf -- "$@"
 }
