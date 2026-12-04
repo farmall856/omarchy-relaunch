@@ -233,12 +233,14 @@ proptest! {
     }
 
     #[test]
-    fn a_private_write_stays_in_the_sandbox(rel in relative_path(), bytes in prop::collection::vec(any::<u8>(), 0..32)) {
+    fn a_private_write_stays_in_the_sandbox(
+        rel in prop::collection::vec(segment().prop_filter("no ..", |s| s != ".."), 0..6)
+            .prop_map(|v| v.join("/")),
+        bytes in prop::collection::vec(any::<u8>(), 0..32),
+    ) {
         let root = TmpDir::new("write");
         let sandbox = root.0.join("s");
         std::fs::create_dir_all(sandbox.join("a")).unwrap();
-        // `..` may climb out of the sandbox, but never out of the root.
-        prop_assume!(!rel.split('/').any(|s| s == ".."));
         let _ = relaunch_sys::fs::write_private(&sandbox.join(&rel), &bytes, &sandbox);
         let _ = relaunch_sys::fs::create_private_if_absent(&sandbox.join(&rel), &bytes, &sandbox);
         for p in tree(&root.0) {

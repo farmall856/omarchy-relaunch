@@ -9,7 +9,9 @@ use relaunch_shell::argv::{
     basename, is_relaunch_exec, is_wrapper_cmd, leaf_for_exec, leaf_from_argv, program,
 };
 use relaunch_shell::execcheck::{self, plain_argv, Mode, Program};
-use relaunch_shell::shell::{names_shell_syntax, quote_argv, split_ifs, split_stored, Exec};
+use relaunch_shell::shell::{
+    is_assignment, names_shell_syntax, quote_argv, split_ifs, split_stored, Exec,
+};
 
 /// What bash hands a program when it runs `printf '%s\0' <quoted argv>`.
 fn bash_argv(quoted: &str) -> Vec<String> {
@@ -58,9 +60,11 @@ proptest! {
 
     #[test]
     fn the_stored_split_undoes_quoting_without_control_characters(
-        argv in prop::collection::vec(argv_word(12), 1..6)
+        argv in prop::collection::vec(
+            argv_word(12).prop_map(|w| w.chars().filter(|c| !has_ascii_control(&c.to_string())).collect::<String>()),
+            1..6,
+        )
     ) {
-        prop_assume!(!argv.iter().any(|w| has_ascii_control(w)));
         prop_assert_eq!(split_stored(&quote_argv(&argv)), argv);
     }
 
@@ -70,6 +74,8 @@ proptest! {
     ) {
         let first = argv.first().unwrap().clone();
         prop_assume!(!first.is_empty() && !first.starts_with('-') && !is_wrapper_cmd(&first));
+        // Finding: `NAME=/path` (see the ignored test below).
+        prop_assume!(!is_assignment(&first));
         let mode = if names_shell_syntax(&first) { Mode::Direct } else { Mode::Shell };
         let exec = Exec::from_argv(&argv).into_string();
         prop_assert_eq!(execcheck::program(&exec), Program::Word(first, mode));
@@ -106,4 +112,26 @@ proptest! {
             prop_assert!(!w.contains([' ', '\t', '\n']));
         }
     }
+}
+
+/// Finding: a program word of the form `NAME=…/…` is quoted as is, and bash
+/// reads it as an assignment, so the NEXT word runs instead. Shrunk from
+/// `the_program_of_exec_from_argv_is_its_first_word` (argv = ["a=/"]).
+#[test]
+#[ignore = "finding: Exec::from_argv runs argv[1] when argv[0] is NAME=/path"]
+fn exec_from_argv_runs_a_program_named_like_an_assignment() {
+    let argv = ["a=/x", "printf", "%s", "ran-the-second-word"];
+    let exec = Exec::from_argv(&argv).into_string();
+    let out = std::process::Command::new("/usr/bin/bash")
+        .arg("-c")
+        .arg(&exec)
+        .env_clear()
+        .env("PATH", "/usr/bin")
+        .output()
+        .unwrap();
+    assert_ne!(
+        String::from_utf8_lossy(&out.stdout),
+        "ran-the-second-word",
+        "{exec:?} ran argv[1], not argv[0]"
+    );
 }

@@ -49,8 +49,10 @@ proptest! {
     }
 
     #[test]
-    fn a_repeated_pin_is_refused(cfg in signed_config(), at in any::<prop::sample::Index>()) {
-        prop_assume!(!cfg.entries.is_empty());
+    fn a_repeated_pin_is_refused(
+        cfg in signed_config().prop_filter("has an entry", |c| !c.entries.is_empty()),
+        at in any::<prop::sample::Index>(),
+    ) {
         let mut t = cfg.clone();
         let mut dup = t.entries[at.index(t.entries.len())].clone();
         dup.enabled ^= true;
