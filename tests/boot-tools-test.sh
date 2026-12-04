@@ -18,8 +18,32 @@ stub() { printf '#!/usr/bin/env bash\n%s\n' "$2" >"$BIN/$1"; chmod +x "$BIN/$1";
 # curl -… -o FILE URL: logs the URL and writes the fixture asset to FILE.
 stub curl 'out=""; while (($#)); do [[ "$1" == -o ]] && { out="$2"; shift; }; u="$1"; shift; done
 printf "curl %s\n" "$u" >>"$LOG"; cp "$ASSET" "$out"'
-stub sudo 'printf "sudo %s\n" "$*" >>"$LOG"'
-stub pacman '[[ "$1" == -Q && -n "${INSTALLED:-}" ]] && { echo "omarchy-relaunch $INSTALLED"; exit 0; }; exit 1'
+# sudo: logs the command on one line, then runs it unprivileged, with the
+# fixed TMPDIR=/run pointed at a sandbox folder. SWAP stands for another process
+# of the user's: it replaces the checked file after the check, before root reads
+# it ("bytes": same size, other bytes; "big": a symlink to a larger file).
+stub sudo 'printf "sudo %s\n" "${*//$'"'"'\n'"'"'/ }" >>"$LOG"
+args=()
+for a in "$@"; do
+  [[ "$a" == TMPDIR=/run ]] && a="TMPDIR=$ROOTTMP"
+  [[ "$a" == PATH=* ]] && a="PATH=$PATH"
+  args+=("$a")
+  [[ "$a" == -i ]] && args+=("LOG=$LOG")
+done
+src=""
+for a in "$@"; do [[ "$a" == /*.pkg.tar.zst && -f "$a" ]] && { src="$a"; break; }; done
+case "${SWAP:-}" in
+  bytes) head -c "$(stat -c %s "$src")" /dev/zero >"$src" ;;
+  big) head -c 1048576 /dev/urandom >"$src.big"; rm -f "$src"; ln -s "$src.big" "$src" ;;
+esac
+exec "${args[@]}"'
+# pacman -U: logs its arguments and the SHA-256 and folder of what it opened.
+stub pacman 'if [[ "$1" == -U ]]; then
+  f="${*: -1}"
+  printf "pacman %s sha=%s dir=%s\n" "$*" "$(sha256sum "$f" | cut -d" " -f1)" "$(stat -c %a "$(dirname "$f")")" >>"$LOG"
+  exit 0
+fi
+[[ "$1" == -Q && -n "${INSTALLED:-}" ]] && { echo "omarchy-relaunch $INSTALLED"; exit 0; }; exit 1'
 stub makepkg 'printf "makepkg %s [%s]\n" "$*" "$(LC_ALL=C ls -A | tr "\n" " ")" >>"$LOG"'
 stub fakeroot 'exit 0'
 stub uname 'echo "${MACHINE:-x86_64}"'
@@ -50,13 +74,15 @@ t() {
   cp -r "$ROOT/packaging" "$c/"
   [[ "$pin" == - ]] || printf '%b' "$pin" >"$c/packaging/boot-tools.pin"
   : >"$c/log"
+  mkdir -p "$c/root"
   (cd "$c" && env PATH="$BIN:$PATH" LOG="$c/log" ASSET="$ASSET" XDG_RUNTIME_DIR="$c" \
-    INSTALLED="${INSTALLED:-}" MACHINE="${MACHINE:-}" GH="${GH:-}" \
+    INSTALLED="${INSTALLED:-}" MACHINE="${MACHINE:-}" GH="${GH:-}" SWAP="${SWAP:-}" ROOTTMP="$c/root" \
     bash "$c/packaging/boot-tools.sh" "$@" >"$c/out" 2>&1) || status=$?
   local bad=""
   [[ "$status" == "$want" ]] || bad="exit $status, wanted $want"
   [[ "$has" == - ]] || grep -qE -- "$has" "$c/log" "$c/out" || bad+=" missing /$has/"
   [[ "$hasnt" == - ]] || ! grep -qE -- "$hasnt" "$c/log" || bad+=" unwanted /$hasnt/"
+  [[ -z "$(ls -A "$c/root")" ]] || bad+=" root copy left behind"
   if [[ -n "$bad" ]]; then
     printf 'FAIL %s:%s\n' "$name" "$bad"
     sed 's/^/    /' "$c/out" "$c/log"
@@ -73,10 +99,17 @@ INSTALLED=99.0.0-1 t "check: a newer package is never downgraded" 0 "^current" -
 t "check: a broken pin is badpin" 0 "^badpin" - 'version=x\n' check
 
 MACHINE=x86_64 t "x86_64: the pinned release, checked, installed with --needed" 0 \
-  "^sudo pacman -U --needed .*/$FILE$" makepkg "$released" install
+  "^pacman -U --needed /.*/$FILE sha=$SUM dir=700$" makepkg "$released" install
+t "one sudo, with a fixed environment, and the pinned size and SHA-256" 0 \
+  "^sudo /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/bin TMPDIR=/run (LANG=[^ ]+ )?(LC_ALL=[^ ]+ )?(TERM=[^ ]+ )?/usr/bin/bash -c .* boot-tools-root /.*/$FILE $FILE $SIZE $SUM --needed$" \
+  - "$released" install
+t "pacman opens root's copy, not the downloaded file" 0 "^pacman -U --needed .*/root/relaunch-boot-tools\.[^/]+/$FILE " \
+  - "$released" install
+SWAP=bytes t "a package replaced after the check installs nothing" 1 "changed after it was checked" "^pacman -U" "$released" install
+SWAP=big t "a package replaced by a larger one installs nothing" 1 "changed after it was checked" "^pacman -U" "$released" install
 t "the download is this repo's release for the pinned tag" 0 \
   "^curl https://github.com/farmall856/omarchy-relaunch/releases/download/v${VER%-*}/$FILE$" - "$released" update
-t "reinstall reinstalls (no --needed)" 0 "^sudo pacman -U /" "--needed" "$released" reinstall
+t "reinstall reinstalls (no --needed)" 0 "^pacman -U /" "--needed" "$released" reinstall
 t "a SHA-256 that is not the pin installs nothing" 1 "SHA-256 is not the pinned one" "^sudo" \
   "version=$VER\ncommit=$COMMIT\nfile=$FILE\nsize=$SIZE\nsha256=${SUM//?/0}\n" install
 t "a size that is not the pin installs nothing" 1 "size is not the pinned one" "^sudo" \
@@ -84,7 +117,7 @@ t "a size that is not the pin installs nothing" 1 "size is not the pinned one" "
 GH=ok t "signed-in gh: the attestation must name the workflow and the pinned commit" 0 \
   "^gh attestation verify .* --repo farmall856/omarchy-relaunch --signer-workflow farmall856/omarchy-relaunch/.github/workflows/release.yml --source-digest $COMMIT --deny-self-hosted-runners" \
   - "$released" install
-GH=ok t "signed-in gh: the install follows the attestation" 0 "^sudo pacman -U" - "$released" install
+GH=ok t "signed-in gh: the install follows the attestation" 0 "^pacman -U" - "$released" install
 GH=bad t "an attestation that does not verify installs nothing" 1 "attestation does not verify" "^sudo" "$released" install
 
 MACHINE=aarch64 t "aarch64: built from source, never downloaded" 0 \

@@ -763,6 +763,47 @@ fn the_message_and_the_review_show_one_check_code_and_no_exec_text() {
     );
 }
 
+#[test]
+fn the_code_in_the_dialog_is_the_hash_of_the_document_signed() {
+    let dir = TmpDir::new("bound");
+    let clock = FixedClock(Arc::new(AtomicU64::new(0)));
+    let calls = Arc::new(Mutex::new(vec![]));
+    let auth = TestAuth {
+        result: true,
+        purge_result: None,
+        actions: Arc::default(),
+        calls: calls.clone(),
+        on_challenge: None,
+    };
+    let eng = Engine::new(Store::new(dir.0.clone()), clock, auth);
+    let p = eng
+        .prepare(
+            UID,
+            USER,
+            ":1.1",
+            None,
+            proposal(vec![entry("a", 1), entry("b", 2)]),
+        )
+        .unwrap();
+    let json = eng.authorize(UID, ":1.1", &p.txid.unwrap()).unwrap();
+    let st = Store::new(dir.0.clone()).current(UID).unwrap().unwrap();
+    let mut pk = [0u8; 32];
+    hex::decode_to_slice(&st.pubkey, &mut pk).unwrap();
+    let signed =
+        parse_and_verify(&json, &VerifyingKey::from_bytes(&pk).unwrap(), UID, USER, 1).unwrap();
+    let code = relaunchd::txn::check_code(&relaunchd::txn::digest_of(&signed));
+    let msg = calls.lock().unwrap()[0].clone();
+    assert!(
+        msg.starts_with(&format!("Relaunch {code}: opens 2 apps at login")),
+        "{msg}"
+    );
+    assert!(
+        p.summary.starts_with(&format!("Check code: {code}.")),
+        "{}",
+        p.summary
+    );
+}
+
 // ---- store durability: gen-reuse (I1/M1), new enrollment id, purge (I2) ----
 
 #[test]

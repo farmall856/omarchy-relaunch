@@ -17,7 +17,8 @@
 # Any other architecture, --source, or a pin with no release package: the
 # package is built here from packaging/arch/PKGBUILD, whose source is the
 # pinned commit. Either way pacman asks for the password; this script never
-# elevates anything else.
+# elevates anything else. A release package is checked again as root, on a
+# root-only copy, and pacman installs that copy.
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -108,7 +109,36 @@ from_release() {
   else
     echo "(gh is not signed in, so the build attestation was not checked; the pinned SHA-256 was.)"
   fi
-  sudo pacman -U "$@" "$f"
+  root_install "$f" "$@"
+}
+
+# The root half of an install from the release. pacman must open the bytes that
+# were checked, so the check is repeated as root on a copy in a fresh root-only
+# folder under /run; the user's copy may have been replaced since. The read is
+# capped one byte past the pinned size, so nothing larger is copied in.
+# shellcheck disable=SC2016
+ROOT_STEP='set -euo pipefail
+src="$1" name="$2" size="$3" sum="$4"
+shift 4
+umask 077
+dir="$(mktemp -d "${TMPDIR:?}/relaunch-boot-tools.XXXXXX")"
+trap '"'"'rm -rf -- "$dir"'"'"' EXIT
+pkg="$dir/$name"
+changed() { echo "boot-tools: the package changed after it was checked: nothing was installed" >&2; exit 1; }
+head -c "$((size + 1))" "$src" >"$pkg" || changed
+[[ "$(stat -c %s "$pkg")" == "$size" ]] || changed
+printf "%s  %s\n" "$sum" "$pkg" | sha256sum -c --status - || changed
+pacman -U "$@" "$pkg"'
+
+# root_install <file> <pacman -U flags…>: one sudo, a fixed environment.
+root_install() {
+  local f="$1" env=(PATH=/usr/local/sbin:/usr/local/bin:/usr/bin TMPDIR=/run) v
+  shift
+  for v in LANG LC_ALL TERM; do
+    if [[ "${!v:-}" =~ ^[A-Za-z0-9_.@-]+$ ]]; then env+=("$v=${!v}"); fi
+  done
+  sudo /usr/bin/env -i "${env[@]}" /usr/bin/bash -c "$ROOT_STEP" boot-tools-root \
+    "$f" "${P[file]}" "${P[size]}" "${P[sha256]}" "$@"
 }
 
 # from_source <makepkg flags…>: build the pinned commit here, then install.

@@ -551,6 +551,17 @@ proptest! {
         prop_assert!(d.prompt.chars().all(|c| matches!(c, ' '..='~')), "{:?}", d.prompt);
         prop_assert!(!d.prompt.contains(['$', '<', '&']), "{}", d.prompt);
     }
+
+    /// Two documents that would sign different bytes never show the same code.
+    #[test]
+    fn different_signed_bytes_show_different_codes(
+        a in common::signed_config(),
+        b in common::signed_config(),
+    ) {
+        let code = |c| relaunchd::txn::check_code(&relaunchd::txn::digest_of(c));
+        let differ = relaunch_core::canonical_bytes(&a) != relaunch_core::canonical_bytes(&b);
+        prop_assert_eq!(code(&a) != code(&b), differ);
+    }
 }
 
 proptest! {

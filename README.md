@@ -77,6 +77,9 @@ x86_64, the release package's file name, size and SHA-256.
   was built by this repository's release workflow from the pinned commit. If
   someone replaces the file on GitHub or moves a tag, nothing changes: the
   plugin installs the pinned bytes or nothing. No signing key is involved.
+  The download sits in a folder you can write, so the check is repeated as
+  root, on a copy in a root-only folder under `/run`, and pacman installs
+  that copy.
 - **Any other architecture** (aarch64), or `packaging/boot-tools.sh install
   --source`: the package is built on your machine from
   `packaging/arch/PKGBUILD`, whose source is the pinned commit. This needs
