@@ -4,6 +4,7 @@
 # here aims at a canary in a temp dir, never at a real path: the proof is that
 # the guard stops before the step runs.
 set -euo pipefail
+unset ISOLATE_ROOT ISOLATE_REAL_DATA_DIRS ISOLATE_REAL_AUTOSTART
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LIB="$ROOT/tests/lib/isolate.sh"
 fail() { printf 'FAIL: %s\n' "$1" >&2; exit 1; }
