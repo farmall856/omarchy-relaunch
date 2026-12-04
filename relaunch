@@ -57,7 +57,7 @@ teardown() {
   if grep -qs 'omarchy-relaunch bar widget' -- "$bin"; then rm -f -- "$bin" || return 1; fi
   if [[ "${1:-}" == json ]]; then
     # shellcheck disable=SC2016 # $1 is the inner shell's
-    setsid sh -c 'sleep 2; rm -rf -- "$1"' relaunch-uninstall "$plugin" </dev/null >/dev/null 2>&1 &
+    setsid sh -c 'sleep 2; rm -rf -- "$1"' relaunch-uninstall "$plugin" </dev/null >/dev/null 2>&1 3>&- &
     echo '{"ok":true,"uninstalled":true}'
   else
     rm -rf -- "$plugin" || return 1
@@ -70,7 +70,8 @@ teardown_json() {
   local err rc=0
   err="$(teardown json 2>&1 >&3)" || rc=$?
   if [[ "$rc" != 0 ]]; then
-    err="${err//\\/\\\\}"; err="${err//\"/\\\"}"; err="${err//$'\n'/\\n}"
+    err="${err//\\/\\\\}"; err="${err//\"/\\\"}"; err="${err//$'\n'/\\n}"; err="${err//$'\t'/\\t}"
+    err="$(LC_ALL=C tr -d '\000-\037\177\200-\377' <<<"$err")"
     printf '{"ok":false,"error":"%s"}\n' "${err:-uninstall failed}"
   fi
   return "$rc"
@@ -82,5 +83,5 @@ if [[ "${HOME:-}" == /* ]]; then
     "uninstall --yes --json") teardown_json; exit ;;
   esac
 fi
-printf 'relaunch: the engine is not installed (%s); install the omarchy-relaunch package, or run "%s uninstall --yes" to remove the rest of Relaunch\n' "$ENGINE" "$0" >&2
+printf 'relaunch: the engine is not installed (%s); install the omarchy-relaunch package, or run %q uninstall --yes to remove the rest of Relaunch\n' "$ENGINE" "$0" >&2
 exit 127

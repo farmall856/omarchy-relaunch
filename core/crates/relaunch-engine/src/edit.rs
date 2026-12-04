@@ -267,7 +267,7 @@ pub fn set_delays(env: &Env, pre: u32, post: u32) -> Result<Value, String> {
 pub fn exec_text(exec: &str) -> String {
     match relaunch_desktop::split_canonical_exec(exec).as_slice() {
         [shell, flag, text] if shell == SHELL && flag == "-c" => text.clone(),
-        argv => crate::shell::quote_argv(argv),
+        argv => crate::shell::quote_command(argv),
     }
 }
 

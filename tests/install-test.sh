@@ -177,6 +177,9 @@ gone_within() { # gone_within <path> <seconds>
 marketplace
 out="$(plugin_shim uninstall --yes --json)" || fail "the panel's uninstall without the engine failed: $out"
 [[ "$out" == '{"ok":true,"uninstalled":true}' ]] || fail "the panel's uninstall must answer as the engine does: $out"
+# The panel is drawn from the plugin folder: it is still there when the reply
+# has ended, so the panel reads the reply first.
+[[ -d "$SH/h/.config/omarchy/plugins/io.github.laytonf.relaunch" ]] || fail "the plugin folder went before the panel had the reply"
 [[ ! -e "$SH/h/.config/omarchy-relaunch" ]] || fail "the panel's uninstall left the config"
 cmp -s "$SH/before" "$SH/h/dots/h.lua" || fail "the panel's uninstall did not restore hyprland.lua"
 gone_within "$SH/h/.config/omarchy/plugins/io.github.laytonf.relaunch" 30 || fail "the plugin folder was not removed after the reply"

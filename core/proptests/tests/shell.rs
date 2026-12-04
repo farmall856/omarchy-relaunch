@@ -9,7 +9,9 @@ use relaunch_shell::argv::{
     basename, is_relaunch_exec, is_wrapper_cmd, leaf_for_exec, leaf_from_argv, program,
 };
 use relaunch_shell::execcheck::{self, plain_argv, Mode, Program};
-use relaunch_shell::shell::{names_shell_syntax, quote_argv, split_ifs, split_stored, Exec};
+use relaunch_shell::shell::{
+    names_shell_syntax, quote_argv, quote_command, split_ifs, split_stored, Exec,
+};
 
 /// What bash hands a program when it runs `printf '%s\0' <quoted argv>`.
 fn bash_argv(quoted: &str) -> Vec<String> {
@@ -54,6 +56,17 @@ proptest! {
         let first = argv.first().unwrap();
         prop_assume!(!names_shell_syntax(first));
         prop_assert_eq!(plain_argv(&quote_argv(&argv)), Some(argv));
+    }
+
+    /// The pin editor shows a pin's argv as text and reads it back: a first
+    /// word shaped like an assignment is still that argv's program.
+    #[test]
+    fn a_quoted_argv_led_by_an_assignment_shape_reads_back(
+        first in ASSIGNMENT,
+        rest in prop::collection::vec(argv_word(12), 0..4),
+    ) {
+        let argv: Vec<String> = std::iter::once(first).chain(rest).collect();
+        prop_assert_eq!(plain_argv(&quote_command(&argv)), Some(argv));
     }
 
     #[test]
@@ -110,14 +123,17 @@ proptest! {
     }
 }
 
+/// A word bash reads as an assignment when it leads a command.
+const ASSIGNMENT: &str = "[A-Za-z_][A-Za-z0-9_]{0,4}\\+?=[ -~]{0,8}";
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
 
-    /// Boot runs a stored command with `bash -c`: a first word shaped like an
-    /// assignment is still the program, never a prefix to the next word.
+    /// A command built from an argv runs under `bash -c`: a first word shaped
+    /// like an assignment is never a prefix to the next word.
     #[test]
     fn bash_runs_the_first_word_even_when_it_looks_like_an_assignment(
-        first in "[A-Za-z_][A-Za-z0-9_]{0,4}=[ -~]{0,8}",
+        first in ASSIGNMENT,
     ) {
         let argv = [first.as_str(), "printf", "%s", "ran-the-second-word"];
         let exec = Exec::from_argv(&argv).into_string();
@@ -133,6 +149,39 @@ proptest! {
             "ran-the-second-word",
             "{:?} ran argv[1], not argv[0]", exec
         );
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+
+    /// And it is that program that runs: an executable named like an
+    /// assignment, found on PATH or by its relative path.
+    #[test]
+    fn bash_runs_a_program_named_like_an_assignment(
+        name in "[A-Za-z_][A-Za-z0-9_]{0,4}\\+?=[A-Za-z0-9_-]{0,4}(/[A-Za-z0-9_-]{1,4})?",
+    ) {
+        let dir = std::env::temp_dir().join(format!(
+            "relaunch-proptest-assign-{}-{}",
+            std::process::id(),
+            name.len()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let prog = dir.join(&name);
+        std::fs::create_dir_all(prog.parent().unwrap()).unwrap();
+        std::fs::write(&prog, "#!/bin/sh\nprintf ran-the-first-word\n").unwrap();
+        std::fs::set_permissions(&prog, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let exec = Exec::from_argv(&[name.as_str(), "x"]).into_string();
+        let out = std::process::Command::new("/usr/bin/bash")
+            .arg("-c")
+            .arg(&exec)
+            .current_dir(&dir)
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin", dir.display()))
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        prop_assert_eq!(String::from_utf8_lossy(&out.stdout), "ran-the-first-word", "{:?}", exec);
     }
 }
 

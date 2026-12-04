@@ -135,7 +135,8 @@ rounds by workspace and watch for each window, placing it. **Open:** a
 **Window matching** (`BootCorrelate.tla`): the window list is read before the
 first launch, retrying a failed read for up to the correlate time; every
 window it lists is never taken. If no read succeeds, a launch takes only a
-window carrying the pid it spawned. TLC checks NoPreexistingMoved,
+window carrying the pid it spawned, and a launch left without one is
+reported `unmatched`. TLC checks NoPreexistingMoved,
 OneWindowOneLaunch and ByPidOwnOnly (4,113 states); five sanity properties
 are reached, and the two seeded bugs (`noBaseline`, the code before the B3
 fix, and `knownStale`) are caught. The model's accepted limit,

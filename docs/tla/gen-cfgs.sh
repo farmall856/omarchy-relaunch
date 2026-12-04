@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Write the TLC configs for RelaunchAuthority.tla: one Safety config with every
-# invariant, one per sanity property, one per mutation. expected.txt holds the
+# Write the TLC configs for RelaunchAuthority.tla and BootCorrelate.tla: per
+# spec, one Safety config with every invariant, one per sanity property, one
+# per mutation. expected.txt holds the
 # verdict each must give; tests/tla.sh checks them.
 set -euo pipefail
 cd "$(dirname "$0")"

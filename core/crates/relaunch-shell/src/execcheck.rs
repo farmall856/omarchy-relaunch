@@ -170,7 +170,9 @@ fn ansi_c(it: &mut std::iter::Peekable<std::str::Chars<'_>>, cur: &mut String) -
 pub fn plain_argv(text: &str) -> Option<Vec<String>> {
     let argv = words(text)?.ok()?;
     let first = argv.first()?;
-    (!crate::shell::names_shell_syntax(first)).then_some(argv)
+    // An assignment only as bash reads one: its name and `=` unquoted.
+    let assigns = crate::shell::is_bash_assignment(text.trim_start());
+    (!assigns && !crate::shell::is_builtin_word(first)).then_some(argv)
 }
 
 /// Find the program word of `exec`.

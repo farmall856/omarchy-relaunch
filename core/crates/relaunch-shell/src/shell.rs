@@ -155,12 +155,28 @@ pub fn is_assignment(word: &str) -> bool {
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
-/// A command word bash would not look up as a program on PATH: a builtin or
-/// a reserved word (a word naming a path is neither), or an assignment,
-/// whatever its value holds.
+/// `NAME=value` or `NAME+=value`: what bash reads as an assignment at the
+/// start of a command when the name and the `=` are not quoted.
+#[must_use]
+pub fn is_bash_assignment(word: &str) -> bool {
+    is_assignment(word)
+        || word.split_once("+=").is_some_and(|(name, value)| {
+            is_assignment(&format!("{name}={value}")) && !name.contains('=')
+        })
+}
+
+/// A builtin or reserved word (a word naming a path is neither).
+#[must_use]
+pub fn is_builtin_word(word: &str) -> bool {
+    !word.contains('/') && BASH_BUILTINS.contains(&word)
+}
+
+/// A command word bash would not look up as a program on PATH, written
+/// unquoted: a builtin, a reserved word, or an assignment, whatever its
+/// value holds.
 #[must_use]
 pub fn names_shell_syntax(word: &str) -> bool {
-    is_assignment(word) || (!word.contains('/') && BASH_BUILTINS.contains(&word))
+    is_bash_assignment(word) || is_builtin_word(word)
 }
 
 /// `printf %q` of one word.
@@ -202,6 +218,17 @@ pub fn quote_argv<S: AsRef<str>>(argv: &[S]) -> String {
         .map(|w| quote_word(w.as_ref()))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// [`quote_argv`] as a command line that runs `argv`: a first word bash
+/// would read as an assignment has its `=` escaped, so it stays the program.
+#[must_use]
+pub fn quote_command<S: AsRef<str>>(argv: &[S]) -> String {
+    let words = quote_argv(argv);
+    match words.find('=') {
+        Some(at) if is_bash_assignment(&words) => format!("{}\\{}", &words[..at], &words[at..]),
+        _ => words,
+    }
 }
 
 /// Bash's `$'…'` form, used for an ASCII word holding a control character.

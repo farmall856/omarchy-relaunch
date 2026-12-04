@@ -5,7 +5,9 @@
 //! Per launch: `status` says whether it started (`started`, `not_found`,
 //! `failed`, `verify-failed`), and `outcome` where its window went —
 //! `placed` (on the pinned workspace), `misplaced` (on another; the actual
-//! workspace is named) or `no-show` (no window of its class appeared in time).
+//! workspace is named), `no-show` (no window of its class appeared in time)
+//! or `unmatched` (the window list could not be read before launching, so
+//! only a window of the launch's own process could be taken, and none was).
 //! A window recognised by the launch's own pid instead, because its class is
 //! not the pinned one, also names the class it had (`seenClass`). A launch
 //! whose process had exited by the end of the boot says how (`exit`), and
@@ -96,7 +98,7 @@ pub struct Placement {
     pub address: Option<String>,
     /// Its workspace when the boot finished.
     pub actual_workspace: Option<i64>,
-    /// `placed`, `misplaced` or `no-show`.
+    /// `placed`, `misplaced`, `no-show` or `unmatched`.
     pub outcome: &'static str,
     /// The class the window had, when it was recognised by the launch's pid
     /// because no window of the pinned class appeared.
@@ -131,6 +133,14 @@ impl Launch {
                 None => said,
             });
         };
+        if p.outcome == "unmatched" {
+            return Some(
+                "the window list could not be read before launching, so a window was \
+                 taken only from the process this launch started, and none came from it; \
+                 any window it opened was left where it opened"
+                    .to_owned(),
+            );
+        }
         if p.outcome == "misplaced" {
             return Some(match p.actual_workspace {
                 Some(ws) => format!("its window is on workspace {ws}, not {}", self.workspace),
@@ -346,6 +356,10 @@ impl Record {
                         ("no-show", _) => {
                             let why = l.problem().unwrap_or_default();
                             let _ = write!(out, "  NO-SHOW ({why})");
+                        }
+                        ("unmatched", _) => {
+                            let why = l.problem().unwrap_or_default();
+                            let _ = write!(out, "  UNMATCHED ({why})");
                         }
                         _ => out.push_str("  placed"),
                     }

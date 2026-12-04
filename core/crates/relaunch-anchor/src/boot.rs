@@ -188,7 +188,11 @@ pub fn run(
     let groups = groups(&order);
     let rounds = groups.iter().map(Vec::len).max().unwrap_or(0);
 
-    let (mut known, by_pid) = windows_before(host, timing.correlate, timing.poll);
+    let (mut known, by_pid) = if order.is_empty() {
+        (BTreeSet::new(), false)
+    } else {
+        windows_before(host, timing.correlate, timing.poll)
+    };
     let mut launches: Vec<Launch> = own.into_iter().map(refused).collect();
     for round in 0..rounds {
         if round > 0 {
@@ -236,19 +240,26 @@ pub fn run(
     claim_by_pid(&mut launches, &mut known, host);
     settle(&mut launches, host);
     note_exits(&mut launches, host);
+    let reason = if by_pid { unmatched(&mut launches) } else { "" };
 
     let landed = !launches.is_empty() && launches.iter().all(Launch::placed);
-    let reason = if by_pid {
-        "the window list could not be read before launching, so only a window of a launched process was placed"
-    } else {
-        ""
-    };
     Record {
         pre_launch_ms: cfg.pre_launch_ms,
         post_launch_ms: cfg.post_launch_ms.max(MIN_POST_LAUNCH_MS),
         launches,
         ..record(if landed { "landed" } else { "launched" }, reason)
     }
+}
+
+/// After a boot that matched by pid only: each launch still without a window
+/// is `unmatched`, and the boot's reason says why.
+fn unmatched(launches: &mut [Launch]) -> &'static str {
+    for p in launches.iter_mut().filter_map(|l| l.placement.as_mut()) {
+        if p.address.is_none() {
+            p.outcome = "unmatched";
+        }
+    }
+    "the window list could not be read before launching, so only a window of a launched process was placed"
 }
 
 /// The addresses of the windows open before the first launch, none of
@@ -1015,6 +1026,50 @@ mod tests {
         );
         assert_eq!(outcomes(&r), [("placed", Some(2))]);
         assert!(r.reason.contains("could not be read"), "{}", r.reason);
+    }
+
+    #[test]
+    fn without_a_first_read_a_late_window_is_still_taken_only_by_pid() {
+        let mut host = Fake::new().existing("foot", 9);
+        host.blind_reads = 5;
+        host.delay = 8; // past the round, inside the sweep
+        let r = go(
+            "by-pid-late",
+            doc(0, 0, vec![entry(1, "foot", "foot", 2)]),
+            &mut host,
+        );
+        assert!(
+            !host.events.iter().any(|e| e.starts_with("move 0x100")),
+            "{:?}",
+            host.events
+        );
+        assert_eq!(outcomes(&r), [("placed", Some(2))]);
+    }
+
+    #[test]
+    fn without_a_first_read_a_window_of_another_process_is_reported_unmatched() {
+        let mut host = Fake::new();
+        host.blind_reads = 5;
+        host.renamed = vec![("foot".into(), "footclient".into())];
+        host.stranger = true;
+        let r = go(
+            "by-pid-unmatched",
+            doc(0, 0, vec![entry(1, "foot", "foot", 2)]),
+            &mut host,
+        );
+        assert_eq!(outcomes(&r), [("unmatched", None)]);
+        let problem = r.launches[0].problem().unwrap();
+        assert!(problem.contains("could not be read"), "{problem}");
+        assert!(r.log().contains("UNMATCHED ("), "{}", r.log());
+    }
+
+    #[test]
+    fn a_boot_with_nothing_to_launch_does_not_wait_for_the_window_list() {
+        let mut host = Fake::new();
+        host.blind_reads = 5;
+        let r = go("empty", doc(0, 0, vec![]), &mut host);
+        assert!(host.events.is_empty(), "{:?}", host.events);
+        assert_eq!(r.reason, "");
     }
 
     #[test]

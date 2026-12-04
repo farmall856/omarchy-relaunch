@@ -47,17 +47,21 @@ PATH without `relaunch`.
 ## B2: an assignment-shaped program word (medium)
 
 `Exec::from_argv(["a=/x", "printf", "%s", "ran-the-second-word"])` stores
-`a=/x printf %s ran-the-second-word`; boot runs it through `bash -c`, which
-reads `a=/x` as an assignment and runs `printf`. `names_shell_syntax`
+`a=/x printf %s ran-the-second-word`; run through `bash -c` (the `__resolve`
+probe, a guessed command, a typed command), bash reads `a=/x` as an
+assignment and runs `printf`. `a+=x` does the same. `names_shell_syntax`
 (`relaunch-shell/src/shell.rs`) treats any word containing `/` as a path, but
 bash takes `NAME=value` as an assignment whatever the value holds.
 Reaching it needs a process whose `argv[0]` is shaped like that; the review
 shows the stored command before it is signed.
 
-**Fix:** an assignment is shell syntax whatever its value holds, so such a
-program word is stored as `exec -- …`, which bash only ever runs as a
-program. The same rule sends a typed command such as `PATH=/opt/x/bin tool`
-through bash, as written, instead of running `PATH=/opt/x/bin` as a program.
+**Fix:** an assignment (`NAME=` or `NAME+=`) is shell syntax whatever its
+value holds, so such a program word is stored as `exec -- …`, which bash only
+ever runs as a program. A typed command is read as bash reads it: one that
+starts with an unquoted `NAME=` (such as `PATH=/opt/x/bin tool`) goes through
+bash, as written, instead of running `PATH=/opt/x/bin` as a program. The pin
+editor shows such a program word with its `=` escaped (`a\=/x printf`), so
+saving it unedited keeps the same argv.
 
 ## B3: boot moves a window that was already open (medium)
 
@@ -72,7 +76,9 @@ first launch. If no read succeeds, it still launches, but a launch takes
 only a window whose pid is the one it spawned, which no window open before
 boot can carry; the boot record says so. An app that maps its window from a
 different process (a terminal server, a single-instance hand-off) is then
-left where it opened, and reported as not placed. Model:
+left where it opened, and that launch is reported `unmatched`, with the
+reason, in the panel and the boot log. A boot with nothing to launch does
+not wait for the list. Model:
 `docs/tla/BootCorrelate.tla`.
 
 ## B4: skip-once outlives a boot that did not run (low)

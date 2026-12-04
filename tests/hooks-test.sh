@@ -271,7 +271,7 @@ sed '/^  exec "\$ENGINE"/q' "$SHIM" | grep -qE '\$\{?(RELAUNCH|PATH|HOME|PREFIX|
 # Every variable it names is its own, or one of those two.
 # shellcheck disable=SC2016 # the shim's literal source text
 vars="$(grep -v '^  '"'"'' "$SHIM" | grep -oE '\$\{?[A-Za-z_][A-Za-z0-9_]*' | tr -d '${' | LC_ALL=C sort -u | tr '\n' ' ')"
-[[ "$vars" == 'ENGINE HOME HOOKS STATE UID XDG_CONFIG_HOME bin cfg lua tmp ' ]] || fail "the shim reads other variables: $vars"
+[[ "$vars" == 'ENGINE HOME HOOKS STATE UID XDG_CONFIG_HOME bin cfg err lua plugin rc tmp ' ]] || fail "the shim reads other variables: $vars"
 # Its legacy lines are the engine's, verbatim.
 while IFS= read -r l; do
   l="${l#  \'}"

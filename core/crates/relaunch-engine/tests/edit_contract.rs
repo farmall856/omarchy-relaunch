@@ -263,6 +263,8 @@ fn a_pins_command_text_reads_back_to_its_exec() {
         "/usr/bin/bash -c proton-mail\\ |\\ tee\\ log",
         "/usr/bin/bash -c cd\\ /tmp\\ &&\\ make",
         "it's \"q\"",
+        "a=/x printf y",
+        "a+=x y",
     ] {
         let w = signed_world("exec-text");
         let text = exec_text(exec);
