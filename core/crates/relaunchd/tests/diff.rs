@@ -541,3 +541,20 @@ fn the_widest_line_still_shows_a_program() {
     );
     assert!(p.contains(", folder) and 53 more"), "{p}");
 }
+
+#[test]
+fn an_app_that_runs_a_new_program_is_named_first() {
+    let renamed = app("relauncher-a", "Aaa", 1);
+    let base = cfg(vec![app("relauncher-a", "A", 1)]);
+    let added = Entry {
+        exec: "/usr/bin/newprog".into(),
+        ..app("relauncher-z", "Zzz", 9)
+    };
+    let p = compute(&base, &cfg(vec![renamed, added]), "c")
+        .unwrap()
+        .prompt;
+    assert!(
+        p.ends_with("new or changed: \"Zzz\" (command: \"newprog\"), \"Aaa\""),
+        "{p}"
+    );
+}
