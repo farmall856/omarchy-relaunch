@@ -666,6 +666,10 @@ mod tests {
         };
         assert!(t.contains(&"1 changed, 0 new, 0 removed, 12 unchanged"));
         assert!(
+            !t.contains(&"  (none)"),
+            "one kind of change is still a change"
+        );
+        assert!(
             at("CHANGES") < at("~ CHANGED App 11") && at("~ CHANGED App 11") < at("UNCHANGED (12)")
         );
         assert!(at("~ CHANGED App 11  workspace 7") > 0);
@@ -738,6 +742,12 @@ mod tests {
             "{t}"
         );
         assert!(text(&hashed, true).contains(&format!("now  {}cd", "ab".repeat(31))));
+    }
+
+    #[test]
+    fn a_hash_is_cut_only_when_longer_than_sixteen() {
+        assert_eq!(short(&"a".repeat(16)), "a".repeat(16));
+        assert_eq!(short(&"a".repeat(17)), format!("{}...", "a".repeat(16)));
     }
 
     #[test]

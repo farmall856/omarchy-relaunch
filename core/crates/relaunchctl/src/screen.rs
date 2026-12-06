@@ -496,6 +496,15 @@ mod tests {
     }
 
     #[test]
+    fn a_hang_is_at_most_half_the_width() {
+        let rows = wrap(&[Line::hanging(Style::Plain, 50, "z".repeat(100))], 60);
+        assert_eq!(
+            rows.get(1).map(|(_, r)| r.clone()),
+            Some(" ".repeat(30) + &"z".repeat(30))
+        );
+    }
+
+    #[test]
     fn each_kind_has_its_colour_and_plain_text_has_none() {
         let v = Views {
             normal: [
