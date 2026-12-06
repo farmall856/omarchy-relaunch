@@ -386,8 +386,8 @@ function create(fx) {
         render()
         return
       }
-      // The Relaunch window decides; closing the panel (which focusing that
-      // window does) changes nothing.
+      // The Relaunch window decides; closing the panel (which Authorize does,
+      // to give that window the keyboard) changes nothing.
       if (s.authorizing && !s.resolved) {
         s.status = "Answer in the Relaunch window: choose No there to stop this change."
         s.statusIsError = false

@@ -441,11 +441,15 @@ Panel {
         root.commitChild = commitComponent.createObject(root, { attempt: attempt, mode: mode })
         root.commitChild.running = true
       },
+      // The panel keeps the keyboard while it is open, so it closes itself:
+      // the Relaunch window then gets the keys. Closed a turn later, once the
+      // lifecycle is authorizing, so closing withdraws nothing.
       openAuthorizeWindow: function() {
         Quickshell.execDetached(root.authorizeChangesCommand)
+        Qt.callLater(function() { if (root.opened) root.close() })
       },
-      // The panel closed when the Relaunch window took focus: open it again on
-      // the outcome, and say it in a notification too.
+      // The panel closed for the Relaunch window: open it again on the
+      // outcome, and say it in a notification too.
       authorizeFinished: function(outcome, text, isError) {
         Quickshell.execDetached(["notify-send", "--app-name=Relaunch",
           "--urgency=" + (isError ? "critical" : "normal"), "Relaunch", text])
@@ -504,8 +508,8 @@ Panel {
   }
 
   // Closing the panel (Escape, outside click) withdraws an open transaction.
-  // The Relaunch window taking focus closes the panel; the attempt carries on
-  // there and the panel reopens on its outcome.
+  // Authorize closes the panel so the Relaunch window gets the keyboard; the
+  // attempt carries on there and the panel reopens on its outcome.
   // Opening it looks for the boot tools again (installed or removed since).
   onOpenedChanged: {
     if (!root.opened && root.txn) root.txn.cancel()

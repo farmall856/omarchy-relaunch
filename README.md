@@ -269,8 +269,9 @@ something only you can approve.
   end of a password typed past a fingerprint prompt cannot answer. A countdown shows how long the service
   still waits; at zero nothing is signed and the panel says time ran out.
   The service signs only the list whose digest root's program showed, so a
-  change swapped in after you looked is refused. The panel closes when the
-  window opens and reopens with the result, with a notification.
+  change swapped in after you looked is refused. **Authorize** closes the
+  panel so the window gets the keyboard, and the panel reopens with the
+  result, with a notification.
 - **Reducing needs no password.** **Remove**, **Skip next boot**, **Disable
   until re-enabled** and **Enable on boot** can only make less start, so they
   apply without a prompt.
