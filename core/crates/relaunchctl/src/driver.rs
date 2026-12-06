@@ -92,8 +92,9 @@ const STALE: &str = "Nothing was saved: your boot list changed while this was wa
 /// credential was wrong, or polkit could not or would not ask.
 const DENIED: &str = "It was not approved, so nothing was changed.";
 
-/// relaunchd's own time limit on the dialog ran out.
-const TIMED_OUT: &str = "The approval took too long, so nothing was changed. Try again.";
+/// relaunchd's own time limit on the confirmation ran out.
+const TIMED_OUT: &str =
+    "Time ran out before the change was confirmed, so nothing was changed. Try again.";
 
 /// Whether relaunchd refused because a transaction is open (its
 /// `EngineError::Busy`, which ends the D-Bus error's text).

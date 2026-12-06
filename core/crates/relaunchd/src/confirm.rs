@@ -9,7 +9,7 @@ use crate::engine::{AuthRequest, Review};
 use relaunch_core::SignedConfig;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// What a reviewer receives: the document to be signed, the base it
 /// replaces, and the digest the signature will cover.
@@ -21,10 +21,14 @@ pub struct Pending {
     pub base: SignedConfig,
     /// SHA-256 of the proposal's canonical bytes.
     pub digest: [u8; 32],
+    /// Time left before relaunchd stops waiting, as of the fetch: the one
+    /// deadline the reviewer's countdown shows.
+    pub remaining: Duration,
 }
 
 struct Slot {
     check_id: String,
+    until: Instant,
     pending: Pending,
     answer: Option<bool>,
 }
@@ -84,10 +88,12 @@ impl RootConfirm {
             req.uid,
             Slot {
                 check_id: req.cancellation_id.to_string(),
+                until,
                 pending: Pending {
                     proposal: (*proposal).clone(),
                     base: (*base).clone(),
                     digest: **digest,
+                    remaining: req.deadline,
                 },
                 answer: None,
             },
@@ -101,7 +107,7 @@ impl RootConfirm {
             }
             let now = Instant::now();
             if now >= until {
-                break Err("no confirmation before the change expired".to_string());
+                break Err("authorization timed out".to_string());
             }
             st = self
                 .changed
@@ -117,10 +123,14 @@ impl RootConfirm {
     #[must_use]
     pub fn review(&self, uid: u32) -> Option<Pending> {
         let st = self.lock();
+        let now = Instant::now();
         st.slots
             .get(&uid)
-            .filter(|s| s.answer.is_none())
-            .map(|s| s.pending.clone())
+            .filter(|s| s.answer.is_none() && now < s.until)
+            .map(|s| Pending {
+                remaining: s.until - now,
+                ..s.pending.clone()
+            })
     }
 
     /// Answer `uid`'s waiting change. `shown` is the digest of the document
@@ -204,6 +214,14 @@ mod tests {
         rc: &Arc<RootConfirm>,
         id: &'static str,
     ) -> std::thread::JoinHandle<Result<bool, String>> {
+        wait_for(rc, id, Duration::from_secs(2))
+    }
+
+    fn wait_for(
+        rc: &Arc<RootConfirm>,
+        id: &'static str,
+        deadline: Duration,
+    ) -> std::thread::JoinHandle<Result<bool, String>> {
         let rc = rc.clone();
         std::thread::spawn(move || {
             let (p, b) = (doc(), doc());
@@ -214,7 +232,7 @@ mod tests {
                 sender: ":1.1",
                 message: "",
                 cancellation_id: id,
-                deadline: Duration::from_secs(2),
+                deadline,
                 review: Some(Review {
                     proposal: &p,
                     base: &b,
@@ -230,6 +248,23 @@ mod tests {
             assert!(std::time::Instant::now() < until, "nothing came to wait");
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn the_reviewer_sees_the_time_relaunchd_will_wait_and_nothing_after_it() {
+        let rc = Arc::new(RootConfirm::default());
+        let w = wait_for(&rc, "t", Duration::from_millis(400));
+        until_waiting(&rc);
+        let first = rc.review(7).unwrap().remaining;
+        assert!(first <= Duration::from_millis(400) && first > Duration::ZERO);
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(rc.review(7).unwrap().remaining < first);
+        assert_eq!(w.join().unwrap(), Err("authorization timed out".into()));
+        assert!(rc.review(7).is_none());
+        assert_eq!(
+            rc.decide(7, &[1; 32], true),
+            Err(DecideError::NothingWaiting)
+        );
     }
 
     #[test]

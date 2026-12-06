@@ -151,7 +151,7 @@ Panel {
   readonly property var authorizeChangesCommand: ["xdg-terminal-exec", "--app-id=org.omarchy.terminal",
     "--title=Relaunch: authorize changes", "-e", "bash", "-c",
     'sudo -p "Authorize Relaunch Changes: " /usr/lib/omarchy-relaunch/relaunch authorize-changes; '
-    + 'echo; read -r -p "Press Enter to close this window. " _']
+    + 'sleep 3']
   function coreTerminal(title, script, args) {
     return ["xdg-terminal-exec", "--app-id=org.omarchy.terminal", "--title=" + title, "-e", "bash", "-c",
       script + '; s=$?; echo; if [ "$s" -eq 0 ]; then echo "Done. Go back to the Relaunch panel."; '

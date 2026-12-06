@@ -268,19 +268,21 @@ impl Service {
     }
 
     /// Root only: the change waiting for `uid`'s confirmation, as
-    /// `(proposal JSON, base JSON, digest)`; empty when none waits.
+    /// `(proposal JSON, base JSON, digest, milliseconds left)`; empty when
+    /// none waits. The time left is relaunchd's own deadline for the change.
     async fn pending_review(
         &self,
         #[zbus(header)] hdr: zbus::message::Header<'_>,
         #[zbus(connection)] conn: &zbus::Connection,
         uid: u32,
-    ) -> fdo::Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
+    ) -> fdo::Result<(Vec<u8>, Vec<u8>, Vec<u8>, u64)> {
         Self::require_root(conn, &hdr).await?;
         let Some(p) = self.confirm.review(uid) else {
-            return Ok((vec![], vec![], vec![]));
+            return Ok((vec![], vec![], vec![], 0));
         };
         let json = |c| serde_json::to_vec(c).map_err(|e| fdo::Error::Failed(format!("{e}")));
-        Ok((json(&p.proposal)?, json(&p.base)?, p.digest.to_vec()))
+        let left = u64::try_from(p.remaining.as_millis()).unwrap_or(u64::MAX);
+        Ok((json(&p.proposal)?, json(&p.base)?, p.digest.to_vec(), left))
     }
 
     /// Root only: answer `uid`'s waiting change. `shown` is the digest of the

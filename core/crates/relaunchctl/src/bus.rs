@@ -41,8 +41,9 @@ pub trait Relaunch {
     fn purge(&self) -> zbus::Result<()>;
     /// Whether a transaction is open for the caller's uid (existence only, §4).
     fn has_pending(&self) -> zbus::Result<bool>;
-    /// Root only: `(proposal JSON, base JSON, digest)` waiting for `uid`.
-    fn pending_review(&self, uid: u32) -> zbus::Result<(Vec<u8>, Vec<u8>, Vec<u8>)>;
+    /// Root only: `(proposal JSON, base JSON, digest, milliseconds left)`
+    /// waiting for `uid`.
+    fn pending_review(&self, uid: u32) -> zbus::Result<(Vec<u8>, Vec<u8>, Vec<u8>, u64)>;
     /// Root only: answer `uid`'s waiting change for the document shown.
     fn decide(&self, uid: u32, shown: Vec<u8>, yes: bool) -> zbus::Result<()>;
 }

@@ -4,6 +4,7 @@
 //! answers with the digest of the document it showed. relaunchd signs only the
 //! document with that digest, so root signs only what the user saw.
 
+use crate::screen::Answer;
 use relaunch_core::{canonical_bytes, Entry, SignedConfig};
 use relaunch_shell::display::{command_text, folder_text};
 use sha2::{Digest as _, Sha256};
@@ -178,10 +179,10 @@ pub trait Desk {
     ///
     /// relaunchd unreachable, or a change that does not parse.
     fn fetch(&mut self) -> Result<Option<Shown>, String>;
-    /// Show these lines.
-    fn show(&mut self, lines: &[String]);
-    /// Ask "Confirm changes?"; true only for an explicit yes.
-    fn ask(&mut self) -> bool;
+    /// Show `lines` with relaunchd's countdown for the change whose digest
+    /// is `shown`, and get the person's answer, or [`Answer::Expired`] once
+    /// relaunchd no longer waits for that change.
+    fn confirm(&mut self, lines: &[String], shown: &[u8; 32]) -> Answer;
     /// Answer relaunchd with the digest of the document that was shown.
     ///
     /// # Errors
@@ -190,18 +191,23 @@ pub trait Desk {
     fn decide(&mut self, shown: &[u8; 32], yes: bool) -> Result<(), String>;
 }
 
-/// Fetch once, show it, ask, and answer for exactly what was shown.
+/// Fetch once, show it, and answer for exactly what was shown. Time running
+/// out answers nothing: relaunchd has already stopped waiting.
 ///
 /// # Errors
 ///
-/// Nothing waiting, or relaunchd refusing the answer.
+/// Nothing waiting, time ran out, or relaunchd refusing the answer.
 pub fn review<D: Desk>(desk: &mut D) -> Result<bool, String> {
     let shown = desk
         .fetch()?
         .ok_or("no change is waiting for confirmation")?;
-    desk.show(&render(&shown));
-    let yes = desk.ask();
-    desk.decide(&digest(&shown.proposal), yes)?;
+    let d = digest(&shown.proposal);
+    let yes = match desk.confirm(&render(&shown), &d) {
+        Answer::Yes => true,
+        Answer::No => false,
+        Answer::Expired => return Err("time ran out, so nothing was signed".into()),
+    };
+    desk.decide(&d, yes)?;
     Ok(yes)
 }
 
@@ -247,7 +253,7 @@ mod tests {
     struct Fake {
         fetched: Vec<Shown>,
         shown: Vec<String>,
-        yes: bool,
+        answer: Answer,
         decided: Option<([u8; 32], bool)>,
     }
     impl Desk for Fake {
@@ -258,11 +264,9 @@ mod tests {
                 Some(self.fetched.remove(0))
             })
         }
-        fn show(&mut self, lines: &[String]) {
+        fn confirm(&mut self, lines: &[String], _shown: &[u8; 32]) -> Answer {
             self.shown.extend_from_slice(lines);
-        }
-        fn ask(&mut self) -> bool {
-            self.yes
+            self.answer
         }
         fn decide(&mut self, d: &[u8; 32], yes: bool) -> Result<(), String> {
             self.decided = Some((*d, yes));
@@ -283,13 +287,35 @@ mod tests {
         let mut desk = Fake {
             fetched: vec![a.clone(), b],
             shown: vec![],
-            yes: true,
+            answer: Answer::Yes,
             decided: None,
         };
         assert!(review(&mut desk).unwrap());
         assert_eq!(desk.decided, Some((digest(&a.proposal), true)));
         assert!(desk.shown.iter().any(|l| l.contains("command: firefox")));
         assert!(!desk.shown.iter().any(|l| l.contains("curl")));
+    }
+
+    fn desk(answer: Answer) -> Fake {
+        Fake {
+            fetched: vec![Shown {
+                proposal: cfg("firefox"),
+                base: empty(),
+            }],
+            shown: vec![],
+            answer,
+            decided: None,
+        }
+    }
+
+    #[test]
+    fn no_answers_no_and_time_running_out_answers_nothing() {
+        let mut no = desk(Answer::No);
+        assert_eq!(review(&mut no), Ok(false));
+        assert_eq!(no.decided, Some((digest(&cfg("firefox")), false)));
+        let mut late = desk(Answer::Expired);
+        assert!(review(&mut late).unwrap_err().contains("time ran out"));
+        assert_eq!(late.decided, None);
     }
 
     #[test]
