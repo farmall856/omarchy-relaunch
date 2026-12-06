@@ -10,8 +10,10 @@ and the code disagree, the code is right.
 - `relaunch` (repo root): a shim that runs `/usr/lib/omarchy-relaunch/relaunch`.
 - `core/`: the Rust workspace. `relaunch-engine` captures and edits,
   `relaunchctl` is the panel's client, and `relaunchd` is the root,
-  D-Bus-activated service that signs the list (polkit-gated, except changes
-  that only remove or disable). Its state is in
+  D-Bus-activated service that signs the list: a change that can start
+  something new only after root's review (`relaunch authorize-changes`, run
+  through `sudo` in a terminal) shows it and the user answers Yes; changes that
+  only remove or disable without asking; a purge through polkit. Its state is in
   `/var/lib/omarchy-relaunch/<uid>/`. `relaunch-anchor` runs as the user at
   login, verifies the signed `config.json` and launches each entry from argv,
   with no shell.
@@ -25,8 +27,8 @@ and the code disagree, the code is right.
 - `main` is the released baseline. Check `git branch -vv`, `git worktree list`
   and `git status` for unmerged work; do not rely on a branch named in a doc.
 - Boot changes need a real reboot, checked against
-  `~/.config/omarchy-relaunch/last-boot.log` for `outcome: launched` with no
-  `MISPLACED` rows. **Nobody in a terminal session can do this**: it kills
+  `~/.config/omarchy-relaunch/last-boot.log` for `outcome: landed` (every
+  window placed; `launched` means some were not) with no `MISPLACED` rows. **Nobody in a terminal session can do this**: it kills
   every session on the machine. Ask the user; never run `reboot` yourself.
 - `docs/laptop-test-plan.md` is the real-hardware plan for *this* laptop
   (Framework 13 AMD 7040, `omarchy13`). Check its dates before relying on a

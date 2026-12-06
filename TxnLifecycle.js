@@ -16,10 +16,10 @@
 // - Ownership (`committing`) is released only once the attempt is resolved,
 //   its child has ended AND a committed list has been installed, so a new
 //   attempt never overlaps a draining one or builds on the previous config.json.
-// - Once Authorize is sent, relaunchd may sign the moment polkit answers, so a
-//   cancel no longer ends the attempt: it waits for the outcome, installs a
-//   committed list, and says the cancel came too late. The system dialog's own
-//   Cancel is what stops the change. A reduce has no prompt: once its request
+// - Once Authorize is sent, the change is answered in the Relaunch window
+//   (root's review, opened in a terminal): a cancel in the panel no longer
+//   ends the attempt, it says to choose No there. The outcome is reported
+//   once, and a committed list is installed. A reduce has no prompt: once its request
 //   is sent, nothing stops it, and its result is always handled.
 // - The proposal arrives from the engine as JSON text and is forwarded as-is;
 //   the panel never parses or rebuilds it. The engine's `kind` alone decides

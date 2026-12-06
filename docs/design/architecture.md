@@ -11,7 +11,7 @@ exits when idle; it watches nothing.
 | `TxnLifecycle.js`, `CoreInstall.js`, `LastBoot.js` | user | Panel logic without QML, so `node --test` runs it: one change to the list, the boot tools' install and setup, the boot notice. |
 | `relaunch` (repo root) | user | Shim: runs `/usr/lib/omarchy-relaunch/relaunch`. Without that engine it can only do `uninstall --yes`. |
 | `core/crates/relaunch-engine` | user | The `relaunch` engine: list, capture, edits, installing a signed list, boot flags, hooks, uninstall. It signs nothing. |
-| `core/crates/relaunchctl` | user | One change per process, between the panel (stdin/stdout) and `relaunchd`. |
+| `core/crates/relaunchctl` | user, and **root** for `authorize-changes` | One change per process, between the panel (stdin/stdout) and `relaunchd`. As `relaunch authorize-changes`, run by the user through `sudo`, it is root's review: it shows the waiting change on the terminal and answers Yes or No for exactly what it showed. |
 | `core/crates/relaunchd` | **root** | The signing service. Parses, validates, diffs and signs a user's list. It opens no path a caller names, writes in no home directory and launches nothing. |
 | `core/crates/relaunch-anchor` | user (root-owned file) | At login: verifies `config.json`, then launches and places each entry. |
 | `relaunch-core`, `-desktop`, `-shell`, `-sys` | — | Shared: signed format, `.desktop` parsing, quoting, bounded file I/O. |
@@ -23,9 +23,12 @@ A change that can start something new:
    built on the installed `config.json`. It writes nothing.
 2. The panel gives it to `relaunchctl commit`, which calls `Prepare`.
    `relaunchd` returns its own summary and diff, and the panel shows them.
-3. On **Authorize**, polkit asks for the user's password or fingerprint
-   (`auth_self`, never cached). The dialog's one line is `relaunchd`'s: the
-   check code the review also shows, then a short form of the change.
+3. On **Authorize**, the panel opens a terminal running
+   `sudo relaunch authorize-changes`. `relaunchd` holds the change until root's
+   program fetches it (`PendingReview`, root only), shows it in full with the
+   check code the panel also shows, and answers (`Decide`, root only) with the
+   digest of what it showed. Only that digest can be signed; a No, the
+   countdown running out, or a closed window signs nothing.
 4. `relaunchd` signs, advances the generation, and returns the document.
    `relaunch install-signed` writes the launchers, then `config.json`.
 
@@ -78,6 +81,8 @@ relaunch snapshot
 relaunch last-session [--json] [--diff]
 relaunch reload
 relaunch uninstall --yes [--json]
+relaunch authorize-changes             # root's review; run through sudo
+relaunch boot                          # runs relaunch-anchor boot (the login step)
 ```
 
 `save` and `generate` are retired and say so. `__`-prefixed probes exist only

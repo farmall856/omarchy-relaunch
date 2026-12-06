@@ -77,6 +77,8 @@ Panel {
   // pending callback would then write its command onto a live Process: the
   // dropped action again, one tick later.
   property bool startingNext: false
+  // How long after a helper exits its output streams may take to close.
+  readonly property int streamGraceMs: 3000
   // Failures get their own bordered box under the Save button; ordinary
   // results stay in the quiet line at the bottom.
   property bool statusIsError: false
@@ -172,7 +174,7 @@ Panel {
 
   // The expanding-change lifecycle (TxnLifecycle.js) owns all transaction
   // state; these properties are its rendering. The review surface is THIS
-  // panel (the polkit dialog is not trusted, §1/§3): the service's
+  // panel and root's review in the Relaunch window (§1/§3): the service's
   // reviewSummary is the headline and its reviewDiff sits under Details, both
   // verbatim PlainText, and both stay up through Authorize until the attempt
   // resolves (INV-10).
@@ -336,7 +338,12 @@ Panel {
       !root.outputUnparseable
     var done = root.pendingDone
     root.pendingDone = null
+    // A request `done` makes (reopening the panel lists the apps) must wait
+    // its turn: started from here it would run while the queue below starts
+    // the next one on the same process.
+    root.startingNext = true
     if (done) done(ok, ok ? "" : root.statusText)
+    root.startingNext = false
     root.pendingStatus = ""
     if (root.pendingToast !== "" && ok) root.showToast(root.pendingToast)
     root.pendingToast = ""
@@ -497,7 +504,8 @@ Panel {
   }
 
   // Closing the panel (Escape, outside click) withdraws an open transaction.
-  // The polkit dialog does not close it: that overlay takes its own clicks.
+  // The Relaunch window taking focus closes the panel; the attempt carries on
+  // there and the panel reopens on its outcome.
   // Opening it looks for the boot tools again (installed or removed since).
   onOpenedChanged: {
     if (!root.opened && root.txn) root.txn.cancel()
@@ -579,6 +587,13 @@ Panel {
     }
     function progress() {
       if (cproc.exited && (!cproc.waitStreams || (cproc.outDone && cproc.errDone))) root.coreProcEnded(cproc)
+    }
+    // A stream a leftover child still holds open never finishes: report with
+    // what arrived a little after the exit, so the panel is never stuck.
+    property Timer streamGrace: Timer {
+      interval: root.streamGraceMs
+      running: cproc.exited && !cproc.reported
+      onTriggered: { cproc.outDone = true; cproc.errDone = true; cproc.progress() }
     }
     onStarted: { cproc.didStart = true }
     onExited: function(code) { cproc.exitCode = code; cproc.exited = true; cproc.progress() }
@@ -831,6 +846,11 @@ Panel {
         pp.stdinEnabled = false
       }
       onExited: function(code) { pp.exitCode = code; pp.exited = true; root.proposeProgress(pp, false) }
+      property Timer streamGrace: Timer {
+        interval: root.streamGraceMs
+        running: pp.exited && !pp.reported
+        onTriggered: { pp.outDone = true; pp.errDone = true; root.proposeProgress(pp, false) }
+      }
       onRunningChanged: if (!pp.running) Qt.callLater(function() { root.proposeProgress(pp, true) })
     }
   }
@@ -867,6 +887,11 @@ Panel {
       }
       onStarted: { cp.didStart = true; root.txn.commitStarted(cp.attempt) }
       onExited: function(code) { cp.exited = true; root.commitProgress(cp, false) }
+      property Timer streamGrace: Timer {
+        interval: root.streamGraceMs
+        running: cp.exited && !cp.reported
+        onTriggered: { cp.errDone = true; root.commitProgress(cp, false) }
+      }
       onRunningChanged: if (!cp.running) Qt.callLater(function() { root.commitProgress(cp, true) })
     }
   }
@@ -1175,7 +1200,7 @@ Panel {
               Text {
                 textFormat: Text.PlainText
                 width: parent.width
-                text: "A small root-owned system package (" + root.corePackage + "): a polkit-gated signing authority, "
+                text: "A small root-owned system package (" + root.corePackage + "): a signing authority that signs only what you confirm as root in a terminal, "
                   + "the login verifier that runs only a signature-verified launch list, and a systemd unit. "
                   + "Installing it uses pacman in a terminal window and will ask for your password (sudo). "
                   + "Relaunch will then wire its login step into your Hyprland config (hyprland.lua). "
@@ -1975,12 +2000,12 @@ Panel {
       }
     }
 
-    // The human review surface (§3). The polkit dialog is NOT trusted; this is.
+    // The human review surface (§3), before root's own review in the Relaunch window.
     // Shown while a commit is prepared: the service's plain-language summary
     // (which apps will open at login), and under a collapsed Details the
     // service's escaped diff, both verbatim PlainText. The binding to this
     // panel's session is the service's (the txid on relaunchctl's connection).
-    // The summary opens with the check code the system dialog also shows.
+    // The summary opens with the check code the Relaunch window also shows.
     // It owns the keyboard while shown: the command editor loses focus, and
     // Escape is the review's Cancel; no other key reaches anything behind it.
     Item {

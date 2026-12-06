@@ -514,7 +514,7 @@ mod tests {
 
     #[test]
     fn no_byte_of_a_longer_sequence_is_read_as_a_key() {
-        use Key::{Cancel, Down, Yes};
+        use Key::{Cancel, Down, PageDown, Yes};
         // Modified arrows, function keys, a mouse report, a terminal's reply
         // to a colour query (OSC, ended by BEL or ST), a cut-off sequence.
         for seq in [
@@ -533,6 +533,29 @@ mod tests {
             then.extend(b"j");
             assert_eq!(keys(&then), [Down], "{seq:?}");
         }
+        // Every byte of a sequence is taken, however it ends, and only it.
+        for seq in [
+            &b"\x1b[?25l"[..],
+            b"\x1b[?1049h",
+            b"\x1bO5~",
+            b"\x1b]0;yank\x07",
+            b"\x1b]0;yes\x1b\\",
+            b"\x1b]0;a\x1bnb\x07",
+            b"\x1bPqdn\x1b\\",
+        ] {
+            assert_eq!(keys(seq), [], "{seq:?}");
+            let mut then = seq.to_vec();
+            then.push(b'y');
+            assert_eq!(keys(&then), [Yes], "{seq:?}");
+        }
+        // A sequence's string ends only at BEL or at Esc followed by a backslash.
+        assert_eq!(keys(b"\x1b]0;\x1bjj\x07"), []);
+        assert_eq!(keys(b"\x1b]0;a\\j\x07"), []);
+        assert_eq!(escape_sequence(b"]0;a\x1b\\"), (None, 6));
+        assert_eq!(escape_sequence(b"]0;a\x1b\\y"), (None, 6));
+        // Page keys only in their CSI form.
+        assert_eq!(keys(b"\x1bO6~"), []);
+        assert_eq!(keys(b"\x1b[6~"), [PageDown]);
         // A sequence cut off at the end of a read means nothing.
         assert_eq!(keys(b"\x1b[5"), []);
         assert_eq!(keys(b"\x1b[1;"), []);
@@ -740,6 +763,19 @@ mod tests {
             }
         }
         n
+    }
+
+    #[test]
+    fn a_row_is_filled_to_exactly_the_width() {
+        assert_eq!(cells('a'), 1);
+        assert_eq!(cells('\u{e9}'), 2);
+        assert_eq!(cells('\u{ff21}'), 2);
+        let rows = wrap(&[Line::new(Style::Plain, "abcd\u{e9}f".into())], 4);
+        let rows: Vec<&str> = rows.iter().map(|(_, r)| r.as_str()).collect();
+        assert_eq!(rows, ["abcd", "\u{e9}f"]);
+        let rows = wrap(&[Line::new(Style::Plain, "ab\u{e9}\u{e9}".into())], 4);
+        let rows: Vec<&str> = rows.iter().map(|(_, r)| r.as_str()).collect();
+        assert_eq!(rows, ["ab\u{e9}", "\u{e9}"]);
     }
 
     #[test]

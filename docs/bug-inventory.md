@@ -4,7 +4,7 @@ Found on 2026-12-03 by the property tests (`core/proptests`), the
 state-machine inventory (`docs/state-machines.md`) and the TLA+ models
 (`docs/tla/`). Each reproduction asserts the correct behaviour. While a
 finding is open it is kept out of the gate (Rust `#[ignore]`); its fix moves
-it into the normal suite. Fixed: B1, B2, B3.
+it into the normal suite. Fixed: B1, B2, B3, B9.
 
 Severity: **high** = signs, deletes or launches the wrong thing; **medium** =
 leaves the desktop or the user's files wrong in a way they would notice;
@@ -22,6 +22,7 @@ the current code.
 | B6 | low | A purge the user declined is reported as a failure, with advice to retry | observed on this laptop on 2026-12-03 |
 | B7 | low | relaunchd can idle-exit while a call is still resolving its caller | code reading only |
 | B8 | low | A window Hyprland reports with `pid: -1` is refused as untrusted, not as having no process | `relaunch-engine/tests/edit_contract.rs` `import_of_a_window_reported_with_pid_minus_1_says_it_has_no_process` |
+| B9 | medium | **Fixed.** A second launch of a session-restoring browser opens a stray window | `relaunch-anchor` `boot::tests::a_browser_that_restores_its_session_is_launched_once_for_both_windows` |
 
 ## B1: removal after the package is gone (medium)
 
@@ -131,6 +132,94 @@ identical signed command that already has its own window, and launches
 nothing (`reused`). Which restored window goes to which pin follows the
 order they appear. Reproduction:
 `a_browser_that_restores_its_session_is_launched_once_for_both_windows`.
+
+## Deferred from the 2026-12-06 audit
+
+An independent read-only audit of the whole repo (Gemini, 2026-12-06). Its
+must-fixes 1, 4, 5, 6, 7, 11 and the root-review findings were verified and
+fixed with tests; 8 got a bounded grace instead of a reproduction. What is
+left is listed here so nothing is lost. **Unverified** means not yet checked
+against the code; line numbers are the audit's.
+
+**Judged, not fixed**
+- **A2** (audit must-fix 2), real, low: `is_relaunch_exec` misses `relaunch
+  boot` behind `bash -lc`, `sh -ec`, `sh -c --`, wrappers with options, and an
+  earlier unmatched quote (`split_stored` on a canonical exec). Only a command
+  the user types and authorizes can carry it; boot would then start again from
+  inside itself. An environment marker does not work: `uwsm-app` starts apps
+  outside the anchor's environment. Fix later with a per-login marker in
+  `$XDG_RUNTIME_DIR` that refuses a second boot.
+- **A3** (audit must-fix 3), outside the threat model: `hidden_leader` accepts
+  a process in another mount or user namespace when it was started by the
+  user's own host shell and hides its namespaces. Only a host process the user
+  started can do that, and such a process is already trusted (spec §9).
+
+**Audit must-fix, not in this round, unverified** (audit numbering)
+- 9 `notify-send` in `authorizeFinished` lacks `--`, and passes error text to a
+  daemon that may render markup (`Panel.qml`).
+- 10 An open neutral notice hides a later `actionProc` error, including a
+  failed uninstall (`Panel.qml` noticeGroup / status line).
+
+**Should-fix, unverified** (audit numbering)
+- 12 `output_capped` has no timeout: a stalled `hyprctl` or `date` hangs boot,
+  list or propose.
+- 13 `list --json` feeds canonical exec strings to the bash-syntax
+  `execcheck`, giving false and missed "command not found" warnings.
+- 14 `propose --merge` fails with TooManyEntries when base + new exceed
+  `MAX_ENTRIES` instead of trimming or saying so.
+- 15 `RELAUNCH_CONFIG_DIR` with `uninstall` reaches the live signing key,
+  hooks and plugin.
+- 16 CRLF and whitespace handled differently by `has_line` and
+  `remove_bootstrap` in `hooks.rs`.
+- 17 `relaunch snapshot` never matches stored labels on signed configs.
+- 18 `webapp::identity` misses non-ASCII or `%` in hosts containing `_`.
+- 19 Trailing spaces in `Path=` or `Name=` break boot verification.
+- 20 `Overlay.qml`: `JSON.parse("null")`, a log path taken from the payload,
+  no `XDG_CONFIG_HOME`, and "Loading…" forever on an empty log.
+- 21 `TxnLifecycle.js`: no newline check on `proposalJson`, `resolve()` before
+  `installing = true`, an empty committed config taken as success.
+- 22 `CoreInstall.js` / `Panel.qml`: the `hyprland.lua` edit is not asked for,
+  a silent `startCoreProc` deadlock, stale confirm and update-available state.
+- 23 Remove permanently and the command field's Enter during a running change.
+- 24 `packaging/boot-tools.sh`: source build in the runtime tmpfs, no signal
+  traps, `/usr/local` ahead of `/usr/bin` as root.
+- 25 `relaunchd.service`: no `/dev`, `/proc`, `/sys` or network hardening.
+- 26 `install.sh` and the root shim: clean-removal and error-handling gaps.
+- 27 Packaging scripts (`pin-release.sh`, `PKGBUILD`, `install-core.sh`,
+  `git-init.sh`) reliability.
+
+**Notes, unverified**
+- `purge()` uses `.exists()`, so EACCES on `/var/lib/omarchy-relaunch` reads as
+  "no key" when `relaunchctl` is missing (`hooks.rs`).
+- `Entry::validate` allows a tab in `exec` but `serialize_exec` rejects it
+  (`launcher.rs`, `model.rs`).
+- `on_path` maps an empty `PATH` segment to `.` (`session.rs`).
+- `install-signed` creates the config dir before rejecting the input.
+- `id_of_file` uses `trim_end_matches(".desktop")` (`launcher.rs`).
+- `openLog` / `openHelp` go through a shell-quoted `bar.run` (`Panel.qml`).
+- The package-removal command says "Go back to the Relaunch panel" after
+  removing it; `fx.ready()` always toasts.
+- A queued success leaves an earlier error box up; confirming uninstall
+  before the first probe finishes skips a step (`Panel.qml`).
+- Reuse at boot does not read the reused pin's own launcher (nothing of it
+  runs; the pin is signed).
+
+**Docs, should-fix, not yet done** (audit Part 2 numbering)
+- 7 README's boot-log examples (`NO-SHOW (no window)` is not what the log
+  prints) and panel UI omissions.
+- 8 `architecture.md` on `overrides.json` and the `list --json` fields.
+- 9 `boot.md` and state-machines §6 miss implemented boot mechanics.
+- 10 `panel.md` describes the retired `decorate_items` and a wrong theme
+  property.
+- 12 `multi-instance-placement.md` and `self-restoring-apps.md` describe
+  `relaunch.lua`, `o.window` and `gio` launches as current.
+- 13 `decisions.md` lacks the 2026-12-06 terminal-boundary decision;
+  `capture.md` lacks `Categories=TerminalEmulator`, `X-TerminalArgExec` and
+  `hidden_leader`.
+- README and `capture.md` say `bash -c` where the code writes `/usr/bin/bash -c`
+  (and also wraps builtins and assignments); the reinstall confirm says
+  "Rebuild" when it downloads; `capture.md` on `\r` stripping; a stale comment
+  in `BarWidget.qml`; AGENTS.md's list of where the plugin id lives.
 
 ## Not bugs
 

@@ -22,7 +22,7 @@ put to the user, who set them aside.
 
 **A removal always goes through. Also decided by the user** (2026-11-29).
 Reduce does not evict another connection's pending change or cancel its
-dialog. It advances the generation, so `Authorize` refuses that change as
+review. It advances the generation, so `Authorize` refuses that change as
 stale, before the prompt if it can. A program running as the user can
 therefore make a pending approval go stale by removing or disabling a pin, and
 the user has to try again. It cannot get anything added to the list that way.
@@ -57,25 +57,20 @@ around it would protect nothing.
 
 ## Rules
 
-- **The approval dialog shows `relaunchd`'s words.** `diff::prompt` is one
-  line of at most `MAX_PROMPT_BYTES`, because Omarchy's dialog shows one line
-  and cuts the middle out of a longer one. The check code comes first; names
-  and program words are shortened, quoted and escaped, `$` included (polkit
-  expands `$(key)`), and `<` and `&` (an agent may read markup). A new app,
-  or one whose command changed, shows the program it will run, the last path
-  part of the signed argv's first word, never its arguments:
-  `"Firefox" (command: "firefox-esr")`; a changed folder adds `folder`. Those
-  apps come first; to fit, names are cut before programs, apps before counts,
-  and counts never are. A program word is cut at a whole escape, never
-  replaced. relaunchd signs only a document whose digest is the one the code
-  came from.
-- **What the dialog cannot say.** It names at most two apps, chosen by panel
-  order (workspace, then name), so others are only counted. A program is
-  shown by its last path part: `/home/u/.cache/firefox` and `/usr/bin/firefox`
-  look the same, a change of arguments alone shows the unchanged program, and
-  a wrapper (`bash`, `env`, `xdg-terminal-exec`) is shown instead of what it
-  runs. Only the full review, with the same check code, says all of it. The review's first line shows the same code. The
-  panel is user-writable, so the code helps only a user who compares the two.
+- **Root's review shows relaunchd's own document.** `relaunch
+  authorize-changes` fetches the waiting document once, draws both its views
+  from it, and answers with that document's digest; relaunchd signs nothing
+  else. The check code comes first, and the panel's card shows the same code.
+  Commands and folders are written by the one formatter
+  (`relaunch_shell::display`), so they read exactly as in the panel's edit
+  field; every other text field has its hidden characters escaped (the same
+  `is_hidden` test). A field counts as changed when its signed value changed,
+  even when two commands read alike, and the full view (`d`) shows each signed
+  command in the printable-ASCII form the panel's **Details** use
+  (`relaunch_core::ascii_escape`).
+- **Root's review signs nothing on its own clock.** Its countdown is
+  relaunchd's deadline, read at every redraw; relaunchd takes no answer after
+  it, and gives the review no more time than the change's lease has left.
 - **Once a change is sent for signing, its result is always handled.** After
   Authorize, or once a reduce is sent, Cancel does not kill the helper. The
   panel starts no other change until `install-signed` has finished, and shows

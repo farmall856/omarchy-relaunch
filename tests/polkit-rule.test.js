@@ -1,5 +1,5 @@
 // The shipped polkit rule (packaging/polkit/00-io.github.laytonf.relaunch.rules),
-// executed: for both Relaunch actions a local, active caller must authenticate as
+// executed: for Relaunch's purge action a local, active caller must authenticate as
 // themselves and anyone else is refused; any other action is left to polkit.
 "use strict";
 const test = require("node:test");
@@ -18,7 +18,7 @@ function loadRule() {
   return rules[0];
 }
 
-for (const id of ["io.github.laytonf.relaunch.authorize", "io.github.laytonf.relaunch.purge"]) {
+for (const id of ["io.github.laytonf.relaunch.purge"]) {
   test(`${id}: a local, active caller authenticates as themselves`, () => {
     assert.strictEqual(loadRule()({ id }, { local: true, active: true }), Result.AUTH_SELF);
   });
@@ -32,7 +32,9 @@ for (const id of ["io.github.laytonf.relaunch.authorize", "io.github.laytonf.rel
 
 test("any other action is not ours to decide", () => {
   const rule = loadRule();
-  for (const id of ["org.freedesktop.login1.reboot", "io.github.laytonf.relaunch.reduce", "io.github.laytonf.relaunch"]) {
+  // The retired authorize action included: a change is confirmed by root's review.
+  for (const id of ["org.freedesktop.login1.reboot", "io.github.laytonf.relaunch.reduce", "io.github.laytonf.relaunch",
+    "io.github.laytonf.relaunch.authorize"]) {
     assert.strictEqual(rule({ id }, { local: true, active: true }), Result.NOT_HANDLED, id);
   }
 });

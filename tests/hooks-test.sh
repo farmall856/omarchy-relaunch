@@ -387,13 +387,13 @@ tree_sum() { (cd "$T/home" && find . -printf '%p %m %s\n' | sort && find . -type
 before="$(tree_sum)"
 for w in install-signed snapshot boot-skip boot-disable boot-enable ensure-hooks "uninstall --yes"; do
   # shellcheck disable=SC2086 # $w is a command and its flag
-  out="$(env -i PATH="$PATH" HOME="$T/home" "$RELAUNCH" $w </dev/null 2>&1)" \
+  out="$(env -i DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent/relaunch-test-bus HYPRLAND_INSTANCE_SIGNATURE=relaunch-test-nonexistent PATH="$PATH" HOME="$T/home" "$RELAUNCH" $w </dev/null 2>&1)" \
     && fail "$w ran in a test build without RELAUNCH_CONFIG_DIR"
   [[ "$out" == *RELAUNCH_CONFIG_DIR* ]] || fail "$w: refusal must name RELAUNCH_CONFIG_DIR: $out"
   [[ "$(tree_sum)" == "$before" ]] || fail "$w changed HOME while refusing"
 done
 # A reader is not refused.
-out="$(env -i PATH="$PATH" HOME="$T/home" "$RELAUNCH" last-boot --json </dev/null 2>&1 || true)"
+out="$(env -i DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent/relaunch-test-bus HYPRLAND_INSTANCE_SIGNATURE=relaunch-test-nonexistent PATH="$PATH" HOME="$T/home" "$RELAUNCH" last-boot --json </dev/null 2>&1 || true)"
 [[ "$out" != *RELAUNCH_CONFIG_DIR* ]] || fail "a reader was refused: $out"
 
 # --- boot is the anchor's (DBT)

@@ -21,6 +21,7 @@ leave the user's desktop or files in a wrong state they would notice;
 | 8 | Capture (windows -> proposal) | `relaunch-engine/src/propose.rs`, `capture` | medium | `tests/capture-test.sh`, differential, `restore-parity.sh --live` |
 | 9 | Boot-tools install, update, wiring (CoreInstall) | `CoreInstall.js`, `Panel.qml`, `hooks.rs` | medium | `tests/install-test.sh`, `hooks-test.sh` |
 | 10 | Removal (panel, engine `uninstall`, shim teardown, package `post_remove`) | `hooks.rs`, `relaunch` (shim), `packaging/arch/omarchy-relaunch.install` | high | `hooks-test.sh`, `install-test.sh`, `pkgbuild-test.sh`; B1, B2 |
+| 11 | Root's review of a change (wait, fetch, show, decide, deadline) | `relaunchd/src/confirm.rs`; `relaunchctl/src/confirm.rs`, `screen.rs`, `root_desk.rs` | high | `RootConfirm.tla` (TLC, `SignsWhatWasShown`, two mutants); `confirm.rs` and `screen.rs` unit tests; `relaunchd/tests/root_confirm.rs`; `proptests/tests/display.rs` |
 
 ## 1. relaunchd per-uid authority
 
@@ -32,8 +33,8 @@ transaction (`Prepared`, `Authorizing`) owned by one D-Bus connection; one
 - `prepare`: one lock hold. Refuses a second pending change from another
   connection while one is live; replaces this connection's own.
 - `authorize`: phase 1 under the lock (expiry, sender, generation and
-  enrollment check, then `Authorizing`); phase 2 the polkit challenge without
-  the lock; phase 3 under the lock (re-check, then commit through
+  enrollment check, then `Authorizing`); phase 2 root's review without the
+  lock (section 11); phase 3 under the lock (re-check, then commit through
   `store.publish_gen`, which refuses a generation regression).
 - `reduce`: one lock hold, no prompt. A removal from the current list always
   goes through; another connection's pending change becomes stale
@@ -95,19 +96,25 @@ counted only once `caller()` has finished its own D-Bus round trips (B7).
 
 ## 3. relaunchctl driver
 
-`commit`: Prepare, print the review, Authorize (blocks for the credential),
-print the outcome. `reduce`: one call. `purge`: one call. The process's exit
+`commit`: Prepare, print the review, Authorize (blocks until root's review
+answers, or the lease ends), print the outcome. `status`: whether relaunchd
+is reachable. `authorize-changes`: root's review (section 11). `reduce`: one call. `purge`: one call. The process's exit
 reaches relaunchd as a disconnect, which drops its lease. Exit status is 1
 for both "failed" and "not approved" (B6).
 
 ## 4. Panel change lifecycle and action queue
 
 `TxnLifecycle.js` is a pure state machine: `attempt`, `resolved`,
-`committing`, `authorizing`, `cancelAsked`, `reduceSent`, `installing`,
-`review`, `outcome` ∈ {committed, nothing, error, denied, cancelled}. Every
+`committing`, `authorizing`, `inWindow` (Authorize sent; the answer is given
+in the Relaunch window), `reduceSent`, `installing`, `confirmDrop`,
+`mergedText`, `notice`, `review`, `outcome` ∈ {committed, nothing, error,
+denied, cancelled}. Every
 input names its attempt; `resolve()` is the single terminal transition;
 `committing` is released only when the attempt is resolved, its child has
-ended and a committed list is installed. A cancel after Authorize only asks.
+ended and a committed list is installed. After Authorize a cancel in the
+panel only says to choose No in the Relaunch window. `openAuthorizeWindow`
+opens that window; `authorizeFinished` reports the final outcome once (after
+the install, for an applied change), and the panel reopens on it.
 Panel.qml's action queue runs one engine process at a time.
 
 Model 1 (`docs/tla/RelaunchTxnFixed.tla`, 248,800 distinct states) covers
@@ -182,3 +189,22 @@ two seconds later, as the engine does). It removes nothing while the key
 store holds this user's key. Tested end to end in `tests/install-test.sh`; it
 is one process running a fixed sequence, with nothing to interleave, so it
 has no TLA+ model. **Open:** B6.
+
+## 11. Root's review of a change
+
+**States per uid in relaunchd (`RootConfirm`):** no slot; a slot holding the
+waiting document, its digest and its deadline (the lease's remaining time,
+rounded down); an answer. Early cancels are kept, oldest evicted first.
+
+**Transitions:** Authorize's phase 2 inserts the slot and waits; root's
+program fetches it once (`PendingReview`, root only), draws both views from
+that one document, and answers with `Decide(uid, digest, yes)` (root only).
+A Yes is taken only for the waiting document's digest and only before the
+deadline; a No needs no digest. The wait ends on an answer, the deadline, or
+a cancel (disconnect, invalidation, a prepare that drops the expired change).
+The screen's countdown is relaunchd's time, read at every redraw.
+
+**Verified:** `RootConfirm.tla` (`SignsWhatWasShown`, with `refetch` and
+`noDigestCheck` mutants caught). **Assumed, not modelled:** what is drawn
+reaches the person and the Yes is theirs (see `docs/design/signing.md`, "Root
+review of a change").

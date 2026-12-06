@@ -167,30 +167,40 @@ pub fn resolve_launch(
     (Exec::guess(class), Source::Guess)
 }
 
-/// The system application directories. A `.desktop` file in one, owned by
-/// root down from that directory, is the one source an untrusted window's
-/// capture may take its command from (spec §9): nothing running as the user
-/// can have written it.
+/// The system application directories. A `.desktop` file in one, with the
+/// directory and the file it resolves to both root's all the way down from
+/// `/`, is the one source an untrusted window's capture may take its command
+/// from (spec §9): nothing running as the user can have written it, or put it
+/// there. Flatpak's exports are links into `/var/lib/flatpak/app`, which is
+/// root's too.
 const ROOT_APPLICATION_DIRS: [&str; 3] = [
     "/usr/share/applications",
     "/usr/local/share/applications",
     "/var/lib/flatpak/exports/share/applications",
 ];
 
-/// Whether the `.desktop` file at `path` resolves into a system application
-/// directory along a root-owned chain. A fixture build also trusts the
-/// current user, whose fixture trees stand in for the system.
-fn root_owned_application(path: &str) -> bool {
+/// Where to read the `.desktop` file at `path` from, if an untrusted window
+/// may take its command from it (see [`ROOT_APPLICATION_DIRS`]). The resolved
+/// file is returned and is what is read: every part of its path is root's
+/// and not a link, so nothing can be swapped in between the check and the
+/// read. A fixture build also trusts the current user.
+fn root_owned_application(path: &str) -> Option<std::path::PathBuf> {
+    use std::path::Component;
     let trusted =
         |uid: u32| uid == 0 || (cfg!(feature = "fixtures") && uid == relaunch_sys::current_uid());
-    let Ok(resolved) = std::fs::canonicalize(path) else {
-        return false;
-    };
-    ROOT_APPLICATION_DIRS.iter().any(|dir| {
-        let dir = Path::new(dir);
-        resolved.starts_with(dir)
-            && relaunch_sys::fs::trusted_chain(&resolved, trusted, dir).is_ok()
-    })
+    let p = Path::new(path);
+    let plain = p
+        .components()
+        .all(|c| matches!(c, Component::RootDir | Component::Normal(_)));
+    let dir = p.parent().filter(|_| plain)?;
+    if !ROOT_APPLICATION_DIRS.iter().any(|d| dir.starts_with(d)) {
+        return None;
+    }
+    let root = Path::new("/");
+    relaunch_sys::fs::trusted_chain(dir, trusted, root).ok()?;
+    let resolved = std::fs::canonicalize(p).ok()?;
+    relaunch_sys::fs::trusted_chain(&resolved, trusted, root).ok()?;
+    Some(resolved)
 }
 
 /// One window's authorization-gated capture (spec §8/§9).
@@ -303,10 +313,12 @@ pub fn capture_resolve(
     };
     let desktop = |root_only: bool| -> Option<Capture> {
         let path = index.launcher_for_class(class)?;
-        if root_only && !root_owned_application(path) {
-            return None;
-        }
-        let argv = relaunch_desktop::exec_argv_file(path)
+        let read = if root_only {
+            root_owned_application(path)?
+        } else {
+            std::path::PathBuf::from(path)
+        };
+        let argv = relaunch_desktop::exec_argv_file(read.to_str()?)
             .ok()
             .filter(|a| !a.is_empty())?;
         Some(Capture {
@@ -1017,5 +1029,45 @@ mod tests {
             "kterm vim",
             "already names one"
         );
+    }
+}
+
+#[cfg(test)]
+mod root_application_tests {
+    use super::*;
+
+    #[test]
+    fn an_untrusted_windows_launcher_must_be_roots_where_it_is_and_where_it_leads() {
+        use std::os::unix::fs::symlink;
+        let d = std::env::temp_dir().join(format!("rl-root-app-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        // A link the user placed, to a system launcher: not accepted.
+        let system = std::fs::read_dir("/usr/share/applications")
+            .ok()
+            .and_then(|mut r| r.find_map(|e| e.ok().map(|e| e.path())));
+        if let Some(system) = system {
+            let link = d.join("x.desktop");
+            symlink(&system, &link).unwrap();
+            assert_eq!(root_owned_application(link.to_str().unwrap()), None);
+            // In place, a system launcher is read from where it resolves.
+            let resolved = std::fs::canonicalize(&system).unwrap();
+            if relaunch_sys::fs::trusted_chain(&resolved, |u| u == 0, Path::new("/")).is_ok() {
+                assert_eq!(
+                    root_owned_application(system.to_str().unwrap()),
+                    Some(resolved)
+                );
+            }
+        }
+        // `..` cannot walk out of a system directory.
+        std::fs::write(d.join("y.desktop"), "[Desktop Entry]\nExec=y\n").unwrap();
+        let out = format!("/usr/share/applications/../../..{}/y.desktop", d.display());
+        assert_eq!(root_owned_application(&out), None);
+        // Not in a system directory at all.
+        assert_eq!(
+            root_owned_application(d.join("y.desktop").to_str().unwrap()),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

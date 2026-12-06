@@ -55,7 +55,7 @@ case "$FAULT" in
   *) echo "unknown fault $FAULT" >&2; exit 2 ;;
 esac
 rc=0
-env -i HOME="$S/home" PATH=/usr/bin:/bin bash "$ROOT/install.sh" >"$S/out" 2>&1 || rc=$?
+env -i DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent/relaunch-test-bus HYPRLAND_INSTANCE_SIGNATURE=relaunch-test-nonexistent HOME="$S/home" PATH=/usr/bin:/bin bash "$ROOT/install.sh" >"$S/out" 2>&1 || rc=$?
 echo "$rc" >"$S/rc"
 (cd /usr && find lib/omarchy-relaunch share/omarchy-relaunch -mindepth 1 | sort | tr '\n' ' ') >"$S/core"
 EOF
@@ -133,7 +133,7 @@ shim_home() { # shim_home <hyprland.lua before wiring>: a wired HOME
   sed -e "s#^ENGINE=.*#ENGINE=$SH/engine#" -e "s#^STATE=.*#STATE=$SH/state#" "$ROOT/relaunch" >"$SH/h/.local/bin/relaunch"
   chmod +x "$SH/h/.local/bin/relaunch"
 }
-shim() { env -i HOME="$SH/h" PATH=/usr/bin:/bin "$SH/h/.local/bin/relaunch" "$@"; }
+shim() { env -i DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent/relaunch-test-bus HYPRLAND_INSTANCE_SIGNATURE=relaunch-test-nonexistent HOME="$SH/h" PATH=/usr/bin:/bin "$SH/h/.local/bin/relaunch" "$@"; }
 for before in '-- mine\nrequire("x")\n' '-- no final newline' '-- omarchy-relaunch\n-- a lone marker\n' ''; do
   shim_home "$before"
   rc=0; shim list >/dev/null 2>&1 || rc=$?
@@ -153,7 +153,7 @@ cmp -s "$SH/wired" "$SH/h/dots/h.lua" || fail "a refused teardown must not edit 
 isolated_rm "$SH/state"
 # A relative XDG_CONFIG_HOME names nothing.
 shim_home '-- mine\n'; mkdir -p "$SH/cwd/rel/omarchy-relaunch"
-(cd "$SH/cwd" && env -i HOME="$SH/h" XDG_CONFIG_HOME=rel PATH=/usr/bin:/bin "$SH/h/.local/bin/relaunch" uninstall --yes) >/dev/null
+(cd "$SH/cwd" && env -i DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent/relaunch-test-bus HYPRLAND_INSTANCE_SIGNATURE=relaunch-test-nonexistent HOME="$SH/h" XDG_CONFIG_HOME=rel PATH=/usr/bin:/bin "$SH/h/.local/bin/relaunch" uninstall --yes) >/dev/null
 [[ -d "$SH/cwd/rel/omarchy-relaunch" && ! -e "$SH/h/.config/omarchy-relaunch" ]] || fail "the shim followed a relative XDG_CONFIG_HOME"
 # An unmarked legacy line goes; a user's line that only resembles one stays.
 shim_home '-- mine\n'
@@ -167,7 +167,7 @@ marketplace() {
   shim_home '-- mine\n'
   mv "$SH/h/.local/bin/relaunch" "$SH/h/.config/omarchy/plugins/io.github.laytonf.relaunch/relaunch"
 }
-plugin_shim() { env -i HOME="$SH/h" PATH=/usr/bin:/bin "$SH/h/.config/omarchy/plugins/io.github.laytonf.relaunch/relaunch" "$@"; }
+plugin_shim() { env -i DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent/relaunch-test-bus HYPRLAND_INSTANCE_SIGNATURE=relaunch-test-nonexistent HOME="$SH/h" PATH=/usr/bin:/bin "$SH/h/.config/omarchy/plugins/io.github.laytonf.relaunch/relaunch" "$@"; }
 gone_within() { # gone_within <path> <seconds>
   local i
   for ((i = 0; i < $2 * 10; i++)); do [[ -e "$1" ]] || return 0; sleep 0.1; done
@@ -199,7 +199,7 @@ for f in /usr/bin/*; do
   case "${f##*/}" in relaunch*) ;; *) ln -s "$f" "$SH/path/${f##*/}" ;; esac
 done
 marketplace
-out="$(env -i HOME="$SH/h" PATH="$SH/path" bash -c "$cmd")" || fail "the printed removal command failed: $cmd"
+out="$(env -i DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent/relaunch-test-bus HYPRLAND_INSTANCE_SIGNATURE=relaunch-test-nonexistent HOME="$SH/h" PATH="$SH/path" bash -c "$cmd")" || fail "the printed removal command failed: $cmd"
 [[ "$out" == 'Relaunch removed.' && ! -e "$SH/h/.config/omarchy-relaunch" && ! -e "$SH/h/.config/omarchy/plugins/io.github.laytonf.relaunch" ]] \
   || fail "the printed removal command did not remove Relaunch: $out"
 shim_home '-- mine\n'; printf '#!/bin/sh\necho "engine $*"\n' >"$SH/engine"; chmod +x "$SH/engine"

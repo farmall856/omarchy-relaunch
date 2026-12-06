@@ -264,7 +264,21 @@ pub fn ensure_hooks(env: &Env) -> Result<(), String> {
         rewrite_user_file(lua, |old| install_bootstrap(old, &hook, &ours))
             .map_err(io_err("ensure-hooks", lua))?;
     }
-    Ok(())
+    hooked(lua, &hook)
+}
+
+/// Whether `lua` now runs `hook`: a missing or non-regular file is never
+/// written, so setup must not report success then.
+fn hooked(lua: &Path, hook: &str) -> Result<(), String> {
+    let now = relaunch_sys::fs::read_regular_capped(lua, relaunch_sys::fs::MAX_FILE_BYTES)
+        .unwrap_or_default();
+    if has_line(&now, hook) {
+        return Ok(());
+    }
+    Err(format!(
+        "ensure-hooks: {} is missing or not a regular file, so Relaunch could not hook into Hyprland; nothing will run at login",
+        lua.display()
+    ))
 }
 
 /// The durable deletion of this user's root signing state. Without the
@@ -311,6 +325,9 @@ pub enum Finish {
 ///
 /// A message if the purge fails (then nothing is removed) or a removal fails.
 pub fn uninstall(env: &Env, defer_plugin: bool) -> Result<Finish, String> {
+    if env.hyprland_lua.is_none() || env.plugin_dir.is_none() {
+        return Err("uninstall: HOME is not set, so the Hyprland hook and the plugin cannot be found; nothing was removed".into());
+    }
     purge(env)?;
     if let Some(lua) = env.hyprland_lua.as_deref() {
         let ours = all_hooks(env);
@@ -338,7 +355,8 @@ pub fn uninstall(env: &Env, defer_plugin: bool) -> Result<Finish, String> {
 /// `rm -rf`: a symlink is removed itself, never followed.
 fn remove_tree(path: &Path) -> Result<(), String> {
     let result = match std::fs::symlink_metadata(path) {
-        Err(_) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(io_err("uninstall", path)(e)),
         Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
         Ok(_) => std::fs::remove_file(path),
     };
@@ -352,9 +370,17 @@ fn remove_tree(path: &Path) -> Result<(), String> {
 ///
 /// A message if the remover cannot be started.
 pub fn remove_plugin_later(dir: &Path) -> Result<(), String> {
-    Command::new("sh")
-        .args(["-c", "sleep 2; rm -rf -- \"$1\"", "relaunch-uninstall"])
+    use std::os::unix::process::CommandExt as _;
+    Command::new("/usr/bin/sh")
+        .args([
+            "-c",
+            "/usr/bin/sleep 2; /usr/bin/rm -rf -- \"$1\"",
+            "relaunch-uninstall",
+        ])
         .arg(dir)
+        // Its own process group: the panel ending this one's group must
+        // not take the remover with it.
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -391,12 +417,66 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
         let uid = relaunch_sys::current_uid().to_string();
         std::fs::create_dir_all(root.join("state").join(&uid)).unwrap();
-        let mut env = Env::from_vars(|_| None, &crate::env::sandbox_dirs(&root));
+        let mut env = Env::for_test(&root);
         env.relaunchctl = root.join("absent");
         env.state_root = Some(root.join("state"));
         assert!(purge(&env).unwrap_err().contains("relaunchctl is missing"));
         std::fs::remove_dir(root.join("state").join(&uid)).unwrap();
         assert_eq!(purge(&env), Ok(()));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn setup_fails_unless_hyprland_lua_ends_up_running_the_hook() {
+        let d = std::env::temp_dir().join(format!("relaunch-hooked-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let lua = d.join("hyprland.lua");
+        let hook = anchor_line(Path::new("/usr/share/omarchy-relaunch/anchor.lua"));
+        assert!(hooked(&lua, &hook).unwrap_err().contains("missing"));
+        std::fs::write(&lua, "-- nothing\n").unwrap();
+        assert!(hooked(&lua, &hook).is_err());
+        std::fs::write(&lua, format!("x\n{hook}\n")).unwrap();
+        assert_eq!(hooked(&lua, &hook), Ok(()));
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn uninstall_without_a_home_removes_nothing() {
+        let root = std::env::temp_dir().join(format!("relaunch-nohome-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let mut env = Env::for_test(&root);
+        env.config_dir = root.join("config");
+        std::fs::create_dir_all(&env.config_dir).unwrap();
+        for (lua, plugin) in [
+            (None, Some(root.join("p"))),
+            (Some(root.join("h.lua")), None),
+        ] {
+            env.hyprland_lua = lua;
+            env.plugin_dir = plugin;
+            let err = uninstall(&env, false).err().unwrap_or_default();
+            assert!(err.contains("HOME is not set"), "{err}");
+            assert!(env.config_dir.is_dir(), "nothing was removed");
+        }
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_tree_that_cannot_be_looked_at_is_an_error_not_removed() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = std::env::temp_dir().join(format!("relaunch-rmtree-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let shut = root.join("shut");
+        std::fs::create_dir_all(shut.join("inside")).unwrap();
+        assert_eq!(remove_tree(&root.join("absent")), Ok(()));
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let result = remove_tree(&shut.join("inside"));
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+        if relaunch_sys::current_uid() != 0 {
+            assert!(result.unwrap_err().contains("uninstall"));
+        }
+        assert!(shut.join("inside").is_dir());
         let _ = std::fs::remove_dir_all(root);
     }
 

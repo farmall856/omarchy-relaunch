@@ -250,6 +250,39 @@ fn set_exec_runs_plain_words_directly_and_shell_syntax_through_bash() {
     );
 }
 
+#[test]
+fn set_exec_refuses_a_command_it_would_have_to_cut() {
+    let w = signed_world("set-exec-cut");
+    let max = relaunch_core::MAX_EXEC_LEN;
+    let padded = format!("{}off {}\n", " ".repeat(max), "x".repeat(max));
+    for (stdin, why) in [
+        (padded.into_bytes(), "too long"),
+        (b"off\nrm -rf ~\n".to_vec(), "one line"),
+    ] {
+        let out = w.run(
+            &["set-exec", "--class", OFF, "--exec-stdin", "--json"],
+            &stdin,
+        );
+        assert!(!out.status.success());
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(said.contains(why), "{said}");
+    }
+    // Padding and a final newline are not a second line.
+    let out = w.run(
+        &["set-exec", "--class", OFF, "--exec-stdin", "--json"],
+        b"  off --x  \n\n",
+    );
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// The panel edits a pin's `execText`; set-exec reads it back to exactly the
 /// signed `exec`, so saving an unedited command is no change (and never nests
 /// a second `bash -c`).

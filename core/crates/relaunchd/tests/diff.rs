@@ -221,7 +221,7 @@ fn the_summary_names_every_app_that_will_open_by_label_and_workspace() {
     let d = compute(&base, &prop, "deadbeef").unwrap();
     assert_eq!(
         d.summary,
-        "Check code: deadbeef. The system dialog must show the same code.\n\
+        "Check code: deadbeef. The Relaunch confirmation window shows the same code.\n\
          Relaunch will open these 3 apps at login:\n\
          \x20 chat.example \u{2014} workspace 1 (new)\n\
          \x20 Proton Pass \u{2014} workspace 4 (changed: command)\n\
@@ -270,7 +270,7 @@ fn the_summary_says_when_nothing_will_open() {
     let d = compute(&base, &cfg(vec![]), "d").unwrap();
     assert_eq!(
         d.summary,
-        "Check code: d. The system dialog must show the same code.\n\
+        "Check code: d. The Relaunch confirmation window shows the same code.\n\
          Relaunch will open no apps at login.\nIt will no longer open:\n  A \u{2014} workspace 1"
     );
     assert_eq!(d.prompt, "Relaunch d: opens 0 apps at login, stops 1");
@@ -396,7 +396,7 @@ fn the_summary_lists_a_change_to_an_app_that_does_not_open() {
     let d = compute(&base, &prop, "c").unwrap();
     assert_eq!(
         d.summary,
-        "Check code: c. The system dialog must show the same code.\n\
+        "Check code: c. The Relaunch confirmation window shows the same code.\n\
          Relaunch will open this app at login:\n\
          \x20 On \u{2014} workspace 1\n\
          It will no longer open:\n\

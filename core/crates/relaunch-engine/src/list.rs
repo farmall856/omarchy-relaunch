@@ -412,14 +412,10 @@ mod tests {
     #[test]
     fn a_launcher_is_judged_as_argv_and_a_shell_command_as_shell() {
         let dir = std::env::temp_dir().join(format!("relaunch-list-mode-{}", std::process::id()));
-        let env = Env::from_vars(
-            |name| match name {
-                "RELAUNCH_CONFIG_DIR" => Some(dir.clone().into_os_string()),
-                "PATH" => Some("/usr/bin:/bin".into()),
-                _ => None,
-            },
-            &crate::env::sandbox_dirs(&dir),
-        );
+        let mut env = Env::for_test(&dir);
+        env.config_dir = dir.clone();
+        env.config_dir_named = true;
+        env.path = "/usr/bin:/bin".into();
         let ok = |source: &str, signed: bool| {
             let mut m = Map::new();
             m.insert("class".into(), json!("c"));

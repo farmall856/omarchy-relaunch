@@ -75,9 +75,12 @@ or nothing.
   (`docs/decisions.md`).
 - **User control, privacy and predictability beat a more complete restore.**
   Degrade gracefully instead of reaching for more data.
-- **Nothing unsigned launches, and only `relaunchd` signs.** The caller's uid
-  comes from D-Bus, never from an argument. An expanding change or a purge
-  needs a fresh `auth_self`.
+- **Nothing unsigned launches, and only `relaunchd` signs.** A caller's uid
+  comes from D-Bus, never from an argument; only root's review
+  (`PendingReview`, `Decide`, callable by root alone) names a uid, the one
+  `sudo` ran it for. An expanding change is signed only after root's review
+  has shown it and the user answered Yes, and only the document whose digest
+  was shown. A purge needs a fresh polkit `auth_self`.
 - **Relaunch never writes `autostart.lua`.** It is read for the startup
   inventory and written by nothing: no command, flag or confirmation edits it.
   Relaunch is not an autostart manager. Adding any write path here is a scope

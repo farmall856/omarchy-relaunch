@@ -1187,7 +1187,7 @@ mod tests {
             )
             .unwrap();
         }
-        let mut env = Env::from_vars(|_| None, &crate::env::sandbox_dirs(&root));
+        let mut env = Env::for_test(&root);
         env.state_root = Some(root.clone());
         (env, root)
     }

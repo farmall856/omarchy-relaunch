@@ -491,7 +491,7 @@ pub fn compute(
     }
     let (opens, stops, off) = apps(&old, &new);
     let mut summary_lines = vec![format!(
-        "Check code: {code}. The system dialog must show the same code."
+        "Check code: {code}. The Relaunch confirmation window shows the same code."
     )];
     summary_lines.extend(summary(
         &opens,

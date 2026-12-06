@@ -17,13 +17,16 @@
   used instead. A working directory is captured only if it exists; if it has
   gone by login, the app starts without it.
 - **Omarchy web apps are the one sanctioned reverse `.desktop` lookup for a
-  launch command.** Chromium encodes an `--app=<url>` window class as
-  `brave-<host>_<path with / as _>-Default`, which no `StartupWMClass`,
+  launch command.** A Chromium-based browser (Brave, Chrome, Chromium,
+  Vivaldi, Edge) encodes an `--app=<url>` window class as
+  `<browser>-<host>_<path with / as _>-Default`, and an installed app's as
+  `<browser>-<app id>-Default`, which no `StartupWMClass`,
   desktop-file id or `Name` can match, and `/proc` cannot help either:
   Chromium merges the request into its existing process, so a web-app window
   reports the *main browser* argv with no `--app=`. Resolution therefore
-  derives the identity **forward** from `Exec=omarchy-launch-webapp <URL>`
-  and compares encoded strings exactly. The class is never decoded back into
+  derives the identity **forward** from a launcher's `Exec`, whatever program
+  it names: its `--app=URL`, else its first positional `http(s)://` argument,
+  or its `--app-id=<id>`; and compares encoded strings exactly. The class is never decoded back into
   a URL — `/` → `_` is lossy, so `/foo/bar` and `/foo_bar` collide. Query and
   fragment are excluded because Chromium discards them; an empty path and `/`
   are already identical at the source. This is a deterministic exception, not
@@ -38,10 +41,13 @@
   identity ambiguous and unresolvable. This masking is scoped to the web-app
   map only — the class/id/`Name` maps keep their first-wins-per-key
   behaviour, and general XDG masking is a separate change.
-- Only `brave-…-Default` is supported, the form verified on hardware. Custom
-  Chromium profiles and other browsers stay unresolved and keep the existing
-  cmdline fallback and its `unverified` flag. Do not broaden the matcher by
-  guessing at suffix formats.
+- Only the `-Default` profile suffix is matched, the form verified on
+  hardware. Custom Chromium profiles stay unresolved and keep the cmdline
+  fallback and its `unverified` flag. Do not broaden the matcher by guessing
+  at suffix formats.
+- If any launcher's web-app host cannot be canonicalized (non-ASCII or
+  percent-encoded), no web-app window resolves at all: such a host could name
+  any identity, so matching stops rather than guess.
 - Web-app identity follows `GURL::host()`/`GURL::path()`: userinfo and port
   excluded, dot segments removed by a literal transcription of RFC 3986
   5.2.4. A segment-stack approximation is **not** equivalent — it drops empty

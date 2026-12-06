@@ -4,7 +4,7 @@
 # Aborts on the first error and installs nothing further.
 set -euo pipefail
 
-REPO=/home/laytonf/Projects/relauncher
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 REL="$REPO/core/target/release"
 
 die() { echo "install-core: $*" >&2; exit 1; }

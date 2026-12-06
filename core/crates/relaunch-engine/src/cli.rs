@@ -256,20 +256,33 @@ fn edit(
             if !opts.flags.contains(&"exec-stdin") {
                 return Err("set-exec requires --exec-stdin".into());
             }
-            let mut buf = Vec::new();
-            let limit = u64::try_from(relaunch_core::MAX_EXEC_LEN).unwrap_or(u64::MAX) + 2;
-            ctx.io
-                .stdin
-                .take(limit)
-                .read_to_end(&mut buf)
-                .map_err(|e| format!("set-exec: {e}"))?;
-            let text = String::from_utf8(buf)
-                .map_err(|_| "set-exec: the command must be UTF-8".to_string())?;
-            let line = text.split('\n').next().unwrap_or_default().trim();
-            crate::edit::set_exec(env, class, line)
+            let line = read_exec_line(&mut ctx.io.stdin)?;
+            crate::edit::set_exec(env, class, &line)
         }
         _ => crate::edit::drop(env, class),
     }
+}
+
+/// The one command line `set-exec` reads from `input`, trimmed. Room is left
+/// for the command, padding around it and its newline; one byte more means it
+/// was longer, and it is refused, never cut.
+fn read_exec_line(input: &mut impl Read) -> Result<String, String> {
+    let limit = u64::try_from(relaunch_core::MAX_EXEC_LEN * 2).unwrap_or(u64::MAX);
+    let mut buf = Vec::new();
+    input
+        .take(limit + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("set-exec: {e}"))?;
+    if u64::try_from(buf.len()).unwrap_or(u64::MAX) > limit {
+        return Err("set-exec: the command is too long".into());
+    }
+    let text =
+        String::from_utf8(buf).map_err(|_| "set-exec: the command must be UTF-8".to_string())?;
+    let (line, rest) = text.split_once('\n').unwrap_or((&text, ""));
+    if !rest.trim().is_empty() {
+        return Err("set-exec: the command must be one line".into());
+    }
+    Ok(line.trim().to_owned())
 }
 
 /// The flags a command takes besides `--json`.
@@ -480,16 +493,13 @@ fn uninstall(ctx: &mut Ctx<'_, '_>, env: &Env, yes: bool) -> i32 {
     }
     match crate::hooks::uninstall(env, ctx.json) {
         Err(e) => ctx.fail(&e),
-        Ok(Finish::RemovePluginLater(dir)) => {
-            ctx.out("{\"ok\":true,\"uninstalled\":true}\n");
-            match crate::hooks::remove_plugin_later(&dir) {
-                Ok(()) => 0,
-                Err(e) => {
-                    let _ = writeln!(ctx.io.stderr, "error: {e}");
-                    1
-                }
+        Ok(Finish::RemovePluginLater(dir)) => match crate::hooks::remove_plugin_later(&dir) {
+            Ok(()) => {
+                ctx.out("{\"ok\":true,\"uninstalled\":true}\n");
+                0
             }
-        }
+            Err(e) => ctx.fail(&e),
+        },
         Ok(Finish::Done) => {
             if ctx.json {
                 ctx.out("{\"ok\":true,\"uninstalled\":true}\n");
@@ -608,6 +618,23 @@ mod probes {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn set_exec_reads_up_to_twice_the_longest_command_and_refuses_more() {
+        let max = relaunch_core::MAX_EXEC_LEN;
+        let read = |text: &str| super::read_exec_line(&mut text.as_bytes());
+        let cmd = "a".repeat(max);
+        let padded = format!("{cmd}{}\n", " ".repeat(max - 1));
+        assert_eq!(padded.len(), max * 2);
+        assert_eq!(read(&padded), Ok(cmd.clone()));
+        let over = format!("{cmd}{}\n", " ".repeat(max));
+        assert_eq!(read(&over), Err("set-exec: the command is too long".into()));
+        assert_eq!(read("  x y \n\n "), Ok("x y".into()));
+        assert_eq!(
+            read("x\ny\n"),
+            Err("set-exec: the command must be one line".into())
+        );
+    }
+
     use super::*;
 
     fn sandbox(tag: &str, committed: u64) -> (Env, std::path::PathBuf) {
@@ -621,7 +648,7 @@ mod tests {
             format!(r#"{{"uid":{uid},"gen":{committed}}}"#),
         )
         .unwrap();
-        let mut env = Env::from_vars(|_| None, &crate::env::sandbox_dirs(&root));
+        let mut env = Env::for_test(&root);
         env.config_dir = root.join("config");
         env.config_dir_named = true;
         env.state_root = Some(root.join("state"));

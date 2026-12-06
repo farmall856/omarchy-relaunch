@@ -25,3 +25,20 @@ pub fn ascii_escape(s: &str) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ascii_escape;
+
+    #[test]
+    fn printable_ascii_stays_and_everything_else_is_spelled_out() {
+        assert_eq!(ascii_escape("ab ~Z"), "ab ~Z");
+        assert_eq!(ascii_escape("a\\b\"c"), "a\\\\b\\x22c");
+        assert_eq!(ascii_escape("\u{1b}\u{7f}\u{ff}"), "\\x1b\\x7f\\xff");
+        assert_eq!(
+            ascii_escape("\u{100}\u{202e}\u{1f600}"),
+            "\\u{0100}\\u{202e}\\u{1f600}"
+        );
+        assert_eq!(ascii_escape(""), "");
+    }
+}

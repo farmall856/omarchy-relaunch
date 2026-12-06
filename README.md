@@ -21,9 +21,10 @@ when the panel asks it to sign, and exits once it has been idle for 30 seconds.
    that opens each one (see [How a launch command is found](#how-a-launch-command-is-found)).
    The result is a *proposed* boot list: one pin per app per workspace.
 2. **Review and Authorize.** The panel shows what will open at login. When
-   you click **Authorize**, the system asks for your password or fingerprint
-   (polkit), and the Relaunch service signs the list with a key only it can
-   use. See [Authorization and security](#authorization-and-security).
+   you click **Authorize**, a terminal window opens, `sudo` asks for your
+   password, and root's own review shows the change in full. Answer **Yes**
+   there and the Relaunch service signs exactly that list with a key only it
+   can use. See [Authorization and security](#authorization-and-security).
 3. **Login.** One line in `hyprland.lua` loads a root-owned loader, which runs
    the root-owned verifier, `relaunch-anchor`. It checks the list's signature
    and then starts each enabled pin. Each pin has its own private launcher
@@ -57,7 +58,7 @@ This is a one-time setup that asks for your password.
 
 > **Helper package required.** Relaunch restores apps at login through a small
 > root-owned system package, `omarchy-relaunch` (the "boot tools"): a
-> polkit-gated signing authority, a login-time verifier that runs only a
+> signing authority that signs only what you confirm as root, a login-time verifier that runs only a
 > signature-verified launch list, a D-Bus activation file, and a systemd unit.
 > The panel installs it for you, or install it yourself with
 > `packaging/boot-tools.sh install` from the plugin folder and then
@@ -131,8 +132,8 @@ the same login line. Install the boot tools first with
 - **Omarchy / Hyprland**, with `uwsm` (Omarchy's session manager).
 - **pacman** and **curl** for the boot tools; **base-devel** only for a
   source build.
-- **polkit**, **systemd**, **dbus**: pulled in by the `omarchy-relaunch`
-  package.
+- **sudo**, to confirm changes; **polkit** (for removal), **systemd** and
+  **dbus**: pulled in by the `omarchy-relaunch` package.
 - A Nerd Font in the bar (Omarchy default) for the widget glyph.
 
 ## Usage
@@ -150,7 +151,8 @@ the same login line. Install the boot tools first with
    ("Relaunch will open these N apps at login:", each with its workspace,
    marked *(new)*, or *(changed: …)* with what changed, such as *folder* or
    *now floating*), with the exact change under **Details**.
-   Click **Authorize** and confirm the system prompt, or **Cancel**.
+   Click **Authorize** and confirm in the Relaunch window that opens, or
+   **Cancel**.
 
 The panel is titled **relaunch**, with a **?** icon on the same line that
 opens this README. Below the capture buttons the panel is a series of bordered
@@ -251,14 +253,22 @@ something only you can approve.
   starts anything. If the signature does not verify, nothing launches.
 - **You approve every expansion.** Capturing, adding a window, changing a
   launch command and changing the delays each open the **Authorize launch
-  changes** card. **Authorize** then shows the system authentication prompt
-  (password or fingerprint). Its one line starts with a check code, then
-  says how many apps will open and names up to two that are new or changed.
-  The root service writes that line, not the panel. The card's first line
-  shows the same code: if the two differ, cancel the prompt. The card has the
-  full change, commands included, under **Details**. The panel's hint says which click it
-  belongs to (for example *Approve only if you just clicked Capture open
-  windows.*); if you did not just do that, **Cancel**.
+  changes** card, with the full change under **Details**. The panel's hint
+  says which click it belongs to (for example *Approve only if you just
+  clicked Capture open windows.*); if you did not just do that, **Cancel**.
+- **Root shows you what it will sign.** **Authorize** opens a floating
+  terminal window, *Authorize Relaunch Changes*, where `sudo` asks for your
+  password. Root's program then fetches the waiting change from the service
+  and shows it: the check code (the panel's card shows the same code; if they
+  differ, answer No), a summary line, every change first with *was* and
+  *now*, then the unchanged apps. Commands and folders read exactly as in
+  the panel's edit field. **d** shows every signed field of every app.
+  Answer with **y** or **n**, or select with the arrows or Tab and press
+  Enter; **No** is selected first. A countdown shows how long the service
+  still waits; at zero nothing is signed and the panel says time ran out.
+  The service signs only the list whose digest root's program showed, so a
+  change swapped in after you looked is refused. The panel closes when the
+  window opens and reopens with the result, with a notification.
 - **Reducing needs no password.** **Remove**, **Skip next boot**, **Disable
   until re-enabled** and **Enable on boot** can only make less start, so they
   apply without a prompt.
@@ -277,9 +287,9 @@ something only you can approve.
   your own host shell.
 - **Why the boot tools run as root.** The signing key lives in
   `/var/lib/omarchy-relaunch/<uid>/` where only root can read it. Nothing new
-  can be added to your boot list without one authentication by you, in a
-  prompt showing the service's own summary and check code. That cannot protect
-  you from approving a change you did not check. Changes that only remove or
+  can be added to your boot list without your password and your Yes, in
+  root's own review of the exact change. That cannot protect you from
+  approving a change you did not check. Changes that only remove or
   turn off apps are signed without a prompt. The service is `relaunchd`. The
   verifier and its loader are root-owned too, so nothing running as you can
   replace them.
@@ -352,8 +362,9 @@ Typical fixes:
   is, **Save**, **Authorize**.
 
 **An app that never gets on the list.** If Relaunch cannot find a command it
-can trust for a window, it does not propose one. **+** then reports *no
-verifiable launch command*. Start the app from its launcher (or with a
+can trust for a window, it does not propose one: its row in **WINDOWS NOT IN
+RELAUNCH** has no **+**, and is dimmed with *unsupported: no verifiable launch
+command*. Start the app from its launcher (or with a
 command line of its own) and capture again.
 
 **Two identical windows.** Windows with the same class, workspace and command

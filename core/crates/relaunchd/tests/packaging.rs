@@ -15,7 +15,8 @@ const POLICY: &str = include_str!("../../../../packaging/polkit/io.github.layton
 #[test]
 fn rule_denies_nonlocal_or_inactive_and_requires_auth_self() {
     // Executed for every action by tests/polkit-rule.test.js; here, the shape.
-    assert!(RULE.contains("io.github.laytonf.relaunch.authorize"));
+    assert!(!RULE.contains("io.github.laytonf.relaunch.authorize"));
+    assert!(!POLICY.contains("io.github.laytonf.relaunch.authorize"));
     assert!(RULE.contains("io.github.laytonf.relaunch.purge"));
     assert!(RULE.contains("!subject.local || !subject.active"));
     assert!(RULE.contains("polkit.Result.NO"));
@@ -44,27 +45,22 @@ fn policy_action(id: &str) -> &'static str {
 
 #[test]
 fn every_action_is_auth_self_active_only() {
-    for id in [
-        "io.github.laytonf.relaunch.authorize",
-        "io.github.laytonf.relaunch.purge",
-    ] {
-        let action = policy_action(id);
-        assert!(action.contains("<allow_any>no</allow_any>"), "{id}");
-        assert!(
-            action.contains("<allow_inactive>no</allow_inactive>"),
-            "{id}"
-        );
-        assert!(
-            action.contains("<allow_active>auth_self</allow_active>"),
-            "{id}"
-        );
-        // Never a *_keep variant: every change, and every purge, is a fresh
-        // authorization.
-        assert!(!action.contains("_keep</"), "{id}");
-    }
+    let id = "io.github.laytonf.relaunch.purge";
+    let action = policy_action(id);
+    assert!(action.contains("<allow_any>no</allow_any>"), "{id}");
+    assert!(
+        action.contains("<allow_inactive>no</allow_inactive>"),
+        "{id}"
+    );
+    assert!(
+        action.contains("<allow_active>auth_self</allow_active>"),
+        "{id}"
+    );
+    // Never a *_keep variant: every purge is a fresh authorization.
+    assert!(!action.contains("_keep</"), "{id}");
     assert_eq!(
         POLICY.matches("<action id=").count(),
-        2,
+        1,
         "an action no test covers"
     );
 }

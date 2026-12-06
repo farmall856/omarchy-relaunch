@@ -264,8 +264,45 @@ pub(crate) fn sandbox_dirs(root: &Path) -> xdg::BaseDirectories {
 }
 
 #[cfg(test)]
+impl Env {
+    /// An environment for a unit test, entirely under `root`: every system
+    /// component (relaunchctl, the anchor, its loader, hyprctl) names a path
+    /// under `FIXTURE_SYSTEM_ROOT` that does not exist, and there is no key
+    /// store. Whatever code a test (or a mutant of it) runs, it cannot reach
+    /// an installed component or the live system bus through this.
+    pub(crate) fn for_test(root: &Path) -> Self {
+        let absent = |name: &str| Path::new(FIXTURE_SYSTEM_ROOT).join(name);
+        let mut env = Self::from_vars(|_| None, &sandbox_dirs(root));
+        env.relaunchctl = absent("relaunchctl");
+        env.anchor_bin = absent("relaunch-anchor");
+        env.anchor_lua = absent("anchor.lua");
+        env.hyprctl = absent("hyprctl").into_os_string();
+        env.state_root = None;
+        env.engine_bin = None;
+        env.config_dir = root.join("config");
+        env
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_test_environment_names_no_installed_component() {
+        let e = Env::for_test(Path::new("/nonexistent/relaunch-test"));
+        for path in [
+            &e.relaunchctl,
+            &e.anchor_bin,
+            &e.anchor_lua,
+            Path::new(&e.hyprctl),
+        ] {
+            assert!(path.starts_with(FIXTURE_SYSTEM_ROOT), "{}", path.display());
+            assert!(!path.exists(), "{}", path.display());
+        }
+        assert_eq!(e.state_root, None);
+        assert_eq!(e.engine_bin, None);
+    }
 
     fn vars<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
         move |n| {

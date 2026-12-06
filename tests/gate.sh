@@ -34,6 +34,11 @@ set -euo pipefail
 # a stray RELAUNCH_RELAUNCHCTL (or any other) cannot point a test at the
 # installed service.
 while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep -E '^(RELAUNCH_|HYPRCTL$)')
+# Nothing under test reaches the live desktop: the system bus (relaunchd,
+# polkit) and Hyprland's socket point at nothing, for every step, mutants
+# included. A mutated path that names an installed program still fails here.
+export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent/relaunch-test-bus
+export HYPRLAND_INSTANCE_SIGNATURE=relaunch-test-nonexistent
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CORE="$ROOT/core"
@@ -99,6 +104,10 @@ step "the isolation guard"
 leaks="$(cd "$CORE" && grep -rnE 'paths::base_dirs\(\)|BaseDirectories::new\(\)|Env::from_process\(\)' crates/*/src crates/*/tests proptests/tests \
   | grep -vE '^crates/relaunch-sys/src/paths\.rs:|^crates/relaunch-engine/src/main\.rs:|^crates/relaunch-engine/src/env\.rs:[0-9]+:( *&relaunch_sys::paths::base_dirs\(\),| *pub fn from_process\(\)| *let mut dirs = xdg::BaseDirectories::new\(\);)' || true)"
 [[ -z "$leaks" ]] || { printf 'a test reads the process XDG dirs:\n%s\n' "$leaks" >&2; exit 1; }
+# A unit test's Env comes from Env::for_test, which names no installed component.
+bare="$(cd "$CORE" && grep -rn 'Env::from_vars(|_| None' crates/*/src | grep -v '^crates/relaunch-engine/src/env\.rs:' || true)"
+[[ -z "$bare" ]] || { printf 'a test builds an Env that can name installed components; use Env::for_test:\n%s\n' "$bare" >&2; exit 1; }
+(cd "$CORE" && cargo test -p relaunchctl --test dead_bus --quiet -- --ignored)
 
 step "cargo fmt --check"
 (cd "$CORE" && cargo fmt --all --check)

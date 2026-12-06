@@ -51,17 +51,16 @@ struct AuthzResult {
 const AUTHORITY_DEST: &str = "org.freedesktop.PolicyKit1";
 const AUTHORITY_PATH: &str = "/org/freedesktop/PolicyKit1/Authority";
 const AUTHORITY_IFACE: &str = "org.freedesktop.PolicyKit1.Authority";
-/// The polkit action for committing an authority-expanding change.
-pub const AUTHORIZE_ACTION_ID: &str = "io.github.laytonf.relaunch.authorize";
 /// The polkit action for deleting the caller's key and state.
 pub const PURGE_ACTION_ID: &str = "io.github.laytonf.relaunch.purge";
 
-/// The polkit action that guards `action`.
+/// The polkit action that guards `action`. Only Purge has one: a change is
+/// confirmed by root's review (`RootConfirm`), never by polkit.
 #[must_use]
-pub fn action_id(action: AuthAction) -> &'static str {
+pub fn action_id(action: AuthAction) -> Option<&'static str> {
     match action {
-        AuthAction::Authorize => AUTHORIZE_ACTION_ID,
-        AuthAction::Purge => PURGE_ACTION_ID,
+        AuthAction::Authorize => None,
+        AuthAction::Purge => Some(PURGE_ACTION_ID),
     }
 }
 
@@ -148,6 +147,7 @@ impl PolkitCanceller {
         };
 
         let details = check_details(message);
+        let action = action_id(req.action).ok_or("this change is not confirmed through polkit")?;
 
         let reply = self
             .bus
@@ -156,13 +156,7 @@ impl PolkitCanceller {
                 AUTHORITY_PATH,
                 Some(AUTHORITY_IFACE),
                 "CheckAuthorization",
-                &(
-                    subject,
-                    action_id(req.action),
-                    details,
-                    ALLOW_USER_INTERACTION,
-                    id,
-                ),
+                &(subject, action, details, ALLOW_USER_INTERACTION, id),
             )
             .await
             .map_err(|e| format!("polkit CheckAuthorization: {e}"))?;
@@ -280,13 +274,10 @@ mod tests {
 
     #[test]
     fn purge_is_checked_against_its_own_action() {
-        assert_eq!(
-            action_id(AuthAction::Authorize),
-            "io.github.laytonf.relaunch.authorize"
-        );
+        assert_eq!(action_id(AuthAction::Authorize), None);
         assert_eq!(
             action_id(AuthAction::Purge),
-            "io.github.laytonf.relaunch.purge"
+            Some("io.github.laytonf.relaunch.purge")
         );
     }
 }

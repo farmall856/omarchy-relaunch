@@ -2092,6 +2092,16 @@ MP="$WORKDIR/missingparent"
 isolated_rm "$MP"; mkdir -p "$MP/cfg"
 ln -s "$MP/dotfiles/rl/relaunch.lua" "$MP/cfg/relaunch.lua"
 ln -s "$MP/dotfiles/rl/overrides.json" "$MP/cfg/overrides.json"
+if ! $ENGINE_IS_BASH; then
+  # No hyprland.lua: nothing could be hooked, so setup must not report success.
+  ( export RELAUNCH_CONFIG_DIR="$MP/cfg" RELAUNCH_AUTOSTART="$MP/autostart.lua" \
+      RELAUNCH_HYPRLAND_LUA="$MP/hyprland.lua" RELAUNCH_HYPR_CONF="$MP/hyprland.conf" \
+      RELAUNCH_PLUGIN_DIR="$MP/plugin"
+    "$RELAUNCH" ensure-hooks >/dev/null 2>&1 ) \
+    && fail "ensure-hooks must fail when hyprland.lua does not exist"
+  [[ ! -e "$MP/hyprland.lua" ]] || fail "ensure-hooks must not create hyprland.lua"
+fi
+: > "$MP/hyprland.lua"
 ( export RELAUNCH_CONFIG_DIR="$MP/cfg" RELAUNCH_AUTOSTART="$MP/autostart.lua" \
     RELAUNCH_HYPRLAND_LUA="$MP/hyprland.lua" RELAUNCH_HYPR_CONF="$MP/hyprland.conf" \
     RELAUNCH_PLUGIN_DIR="$MP/plugin"
@@ -2123,6 +2133,7 @@ printf 'windowrulev2 leftover\n' >"$BP/cfg/relaunch.conf"
 # the rewrite happens, or the check measures nothing.
 chmod 0640 "$BP/dotfiles/hyprland.conf"
 chmod 0640 "$BP/dotfiles/autostart.lua"
+: > "$BP/hyprland.lua"
 bprun() {
   env RELAUNCH_CONFIG_DIR="$BP/cfg" RELAUNCH_AUTOSTART="$BP/autostart.lua" \
     RELAUNCH_HYPRLAND_LUA="$BP/hyprland.lua" RELAUNCH_HYPR_CONF="$BP/hyprland.conf" \

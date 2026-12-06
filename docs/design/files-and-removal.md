@@ -27,7 +27,9 @@
 - The package's removal hook deletes `/var/lib/omarchy-relaunch` and does
   nothing else; no other hook changes anything. Do not call `systemctl` there:
   the marketplace's security check flags it.
-- Only `relaunchd` runs as root. The panel uses `sudo` only in a terminal the
-  user can see, to change the package.
+- Only `relaunchd` runs as root on its own. The panel uses `sudo` only in a
+  terminal the user can see: to change the package, and to run root's review
+  of a change (`relaunch authorize-changes`), which reads the terminal and
+  writes nothing.
 - Inventory only the user's `~/.config/hypr/autostart.lua`. Never list or
   edit packaged Omarchy autostart. Hide Relaunch's own hook from every list.
