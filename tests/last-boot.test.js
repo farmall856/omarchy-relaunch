@@ -58,3 +58,9 @@ test("the readable command drops only the escapes", () => {
   assert.equal(lb.readable("a\\ b\\\\c d"), "a b\\c d")
   assert.equal(lb.readable(undefined), "")
 })
+
+test("a window reused from its app's earlier launch is not called a failed start", () => {
+  const reused = { class: "relauncher-c", label: "Brave", workspace: 9, exec: "brave", status: "reused",
+    placed: false, outcome: "misplaced", actualWorkspace: 1, address: "0x3", problem: null }
+  assert.equal(lb.rowProblem(boot([reused]), reused), "its window is on workspace 1, not 9")
+})

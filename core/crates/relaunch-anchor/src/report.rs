@@ -2,8 +2,9 @@
 //! to `last-boot.json` and `last-boot.log` for the panel, `relaunch last-boot`
 //! and `relaunch last-session --diff`.
 //!
-//! Per launch: `status` says whether it started (`started`, `not_found`,
-//! `failed`, `verify-failed`), and `outcome` where its window went —
+//! Per launch: `status` says whether it started (`started`, `reused` for a
+//! window its app's earlier launch opened, `not_found`, `failed`,
+//! `verify-failed`), and `outcome` where its window went —
 //! `placed` (on the pinned workspace), `misplaced` (on another; the actual
 //! workspace is named), `no-show` (no window of its class appeared in time)
 //! or `unmatched` (the window list could not be read before launching, so
@@ -35,7 +36,8 @@ pub struct Launch {
     pub float: Option<bool>,
     /// The command, as signed.
     pub exec: String,
-    /// `started`, `not_found`, `failed` or `verify-failed`.
+    /// `started`, `reused` (given a window its app's earlier launch opened,
+    /// so nothing was launched), `not_found`, `failed` or `verify-failed`.
     pub status: &'static str,
     /// The spawned process, when it started.
     pub pid: Option<u32>,

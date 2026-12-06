@@ -10,7 +10,7 @@
 function why(l) {
   if (!l || l.placed === true) return ""
   if (typeof l.problem === "string" && l.problem !== "") return l.problem
-  if (l.status !== "started") return "it did not start" + (l.error ? ": " + l.error : "")
+  if (l.status !== "started" && l.status !== "reused") return "it did not start" + (l.error ? ": " + l.error : "")
   if (l.outcome === "misplaced")
     return l.actualWorkspace != null
       ? "its window is on workspace " + l.actualWorkspace + ", not " + l.workspace

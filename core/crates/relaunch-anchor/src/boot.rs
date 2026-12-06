@@ -201,20 +201,12 @@ pub fn run(
         if !pre.is_zero() {
             host.sleep(pre);
         }
-        let mut batch = Vec::new();
-        for entry in groups.iter().filter_map(|g| g.get(round)) {
-            let mut l = host.launch(entry);
-            if l.status == "started" {
-                l.placement = Some(Placement {
-                    address: None,
-                    actual_workspace: None,
-                    outcome: "no-show",
-                    seen_class: None,
-                });
-                batch.push(launches.len());
-            }
-            launches.push(l);
-        }
+        let batch = start_round(
+            groups.iter().filter_map(|g| g.get(round)),
+            &mut launches,
+            &mut known,
+            host,
+        );
         watch(
             &mut launches,
             &batch,
@@ -281,6 +273,78 @@ fn windows_before(
         }
         host.sleep(interval);
         elapsed += interval;
+    }
+}
+
+/// Start one round's entries, each given a window its app already opened
+/// when there is one (see [`reusable`]) and launched otherwise. Returns the
+/// launches that started and are waiting for their window.
+fn start_round<'a>(
+    entries: impl Iterator<Item = &'a &'a Entry>,
+    launches: &mut Vec<Launch>,
+    known: &mut BTreeSet<String>,
+    host: &mut impl Host,
+) -> Vec<usize> {
+    let mut batch = Vec::new();
+    for entry in entries {
+        if let Some(w) = reusable(entry, launches, known, host) {
+            known.insert(w.address.clone());
+            let mut l = reused(entry, w.pid);
+            claim(&mut l, &w, None, host);
+            launches.push(l);
+            continue;
+        }
+        let mut l = host.launch(entry);
+        if l.status == "started" {
+            l.placement = Some(Placement {
+                address: None,
+                actual_workspace: None,
+                outcome: "no-show",
+                seen_class: None,
+            });
+            batch.push(launches.len());
+        }
+        launches.push(l);
+    }
+    batch
+}
+
+/// A window for `entry` that an app already started in this boot opened by
+/// itself: of `entry`'s class, not yet any launch's, and owned by the process
+/// of an earlier launch with the identical signed command that already has
+/// its window. A browser restoring its session opens all its saved windows
+/// from its first process; launching it again would hand off to that process
+/// and add one more.
+fn reusable(
+    entry: &Entry,
+    launches: &[Launch],
+    known: &BTreeSet<String>,
+    host: &mut impl Host,
+) -> Option<Window> {
+    let pids: Vec<u32> = launches
+        .iter()
+        .filter(|l| l.window_class == entry.window_class && l.exec == entry.exec)
+        .filter(|l| l.placement.as_ref().is_some_and(|p| p.address.is_some()))
+        .filter_map(|l| l.pid)
+        .collect();
+    if pids.is_empty() {
+        return None;
+    }
+    host.windows()?.into_iter().find(|w| {
+        !known.contains(&w.address)
+            && w.is_of(&entry.window_class)
+            && w.pid.is_some_and(|p| pids.contains(&p))
+    })
+}
+
+/// The record of an entry given a window its app already opened, so nothing
+/// was launched for it.
+fn reused(entry: &Entry, pid: Option<u32>) -> Launch {
+    Launch {
+        status: "reused",
+        pid,
+        error: None,
+        ..refused(entry)
     }
 }
 
@@ -492,6 +556,9 @@ mod tests {
         next_pid: u32,
         /// Reads of the window list that fail before one succeeds.
         blind_reads: usize,
+        /// Classes whose first launch also maps this many saved windows from
+        /// the same process (a browser restoring its session).
+        restores: Vec<(String, usize)>,
     }
 
     impl Fake {
@@ -549,6 +616,23 @@ mod tests {
             self.next_pid += 1;
             let pid = self.shared_pid.unwrap_or(self.next_pid);
             self.launched.push((pid, e.window_class.clone()));
+            let first = self
+                .launched
+                .iter()
+                .filter(|(_, c)| *c == e.window_class)
+                .count()
+                == 1;
+            let saved = self.restores.iter().find(|(c, _)| *c == e.window_class);
+            for _ in 0..saved.filter(|_| first).map_or(0, |(_, n)| *n) {
+                let mut w = win(
+                    &format!("0x{:x}", self.next),
+                    &e.window_class,
+                    self.spawn_ws,
+                );
+                w.pid = Some(pid);
+                self.next += 1;
+                self.queued.push((0, w));
+            }
             if self.helper_first.contains(&e.window_class) {
                 let mut w = win(
                     &format!("0x{:x}", self.next),
@@ -670,6 +754,89 @@ mod tests {
         sweep: Duration::from_millis(400),
         sweep_interval: Duration::from_millis(100),
     };
+
+    #[test]
+    fn a_browser_that_restores_its_session_is_launched_once_for_both_windows() {
+        // Brave on 2 and 9: its first process reopens both saved windows, and
+        // a second `brave` would hand off to it and open a third.
+        let mut host = Fake::new();
+        host.shared_pid = Some(1738);
+        host.restores = vec![("brave-browser".into(), 1)];
+        let entries = vec![
+            entry(1, "brave-browser", "brave", 2),
+            entry(2, "brave-browser", "brave", 9),
+        ];
+        let r = go("restore", doc(0, 0, entries), &mut host);
+        let launched: Vec<_> = host
+            .events
+            .iter()
+            .filter(|e| e.starts_with("launch"))
+            .collect();
+        assert_eq!(launched, ["launch brave-browser"]);
+        let status: Vec<_> = r.launches.iter().map(|l| (l.status, l.pid)).collect();
+        assert_eq!(status, [("started", Some(1738)), ("reused", Some(1738))]);
+        assert!(r.launches.iter().all(|l| l.error.is_none()));
+        assert_eq!(outcomes(&r), [("placed", Some(2)), ("placed", Some(9))]);
+        assert_eq!(host.windows.len(), 2);
+        assert_eq!(r.outcome, "landed");
+    }
+
+    #[test]
+    fn a_window_is_reused_only_from_the_process_of_an_earlier_launch_that_has_its_own() {
+        // Two terminals, each its own process: the second is still launched,
+        // even with a stray window of the class from another process waiting.
+        let mut host = Fake::new();
+        let mut stray = win("0x900", "foot", 1);
+        stray.pid = Some(42);
+        host.queued.push((2, stray));
+        let entries = vec![entry(1, "foot", "foot", 3), entry(2, "foot", "foot", 4)];
+        let r = go("no-reuse", doc(0, 0, entries), &mut host);
+        let launched = host
+            .events
+            .iter()
+            .filter(|e| e.starts_with("launch"))
+            .count();
+        assert_eq!(launched, 2);
+        assert!(r.launches.iter().all(|l| l.status == "started"));
+    }
+
+    #[test]
+    fn a_window_is_not_reused_for_another_program_of_the_same_class() {
+        let mut host = Fake::new();
+        host.shared_pid = Some(7);
+        host.restores = vec![("brave-browser".into(), 1)];
+        let entries = vec![
+            entry(1, "brave-browser", "brave", 2),
+            entry(2, "brave-browser", "brave-beta", 9),
+        ];
+        let r = go("other-program", doc(0, 0, entries), &mut host);
+        let launched = host
+            .events
+            .iter()
+            .filter(|e| e.starts_with("launch"))
+            .count();
+        assert_eq!(launched, 2);
+        assert_eq!(r.launches.get(1).map(|l| l.status), Some("started"));
+    }
+
+    #[test]
+    fn a_window_is_not_reused_for_the_same_program_with_other_arguments() {
+        let mut host = Fake::new();
+        host.shared_pid = Some(7);
+        host.restores = vec![("brave-browser".into(), 1)];
+        let entries = vec![
+            entry(1, "brave-browser", "brave", 2),
+            entry(2, "brave-browser", "brave --new-window", 9),
+        ];
+        let r = go("other-args", doc(0, 0, entries), &mut host);
+        let launched = host
+            .events
+            .iter()
+            .filter(|e| e.starts_with("launch"))
+            .count();
+        assert_eq!(launched, 2);
+        assert_eq!(r.launches.get(1).map(|l| l.status), Some("started"));
+    }
 
     fn go(tag: &str, cfg: SignedConfig, host: &mut Fake) -> Record {
         let d = dir(tag);

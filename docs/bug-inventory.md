@@ -117,6 +117,21 @@ and `import` refuses it with the XWayland-trust message instead of "the
 compositor reports no process". Found while writing the mutation tests; no
 window on this laptop has that pid now.
 
+## B9: a second launch of a session-restoring browser opens a stray window (medium)
+
+Found on a real reboot (2026-12-06): Brave pinned on workspaces 2 and 9,
+both `brave`. The first launch's process restored both saved windows; the
+second `brave` handed off to it and opened a third, "New Tab", which no
+launch took, so it stayed on the focused workspace. The class matcher had
+given the second pin a restored window instead.
+
+**Fix:** before launching a pin, boot gives it an unclaimed window of its
+class owned by the process of an earlier launch in this boot with the
+identical signed command that already has its own window, and launches
+nothing (`reused`). Which restored window goes to which pin follows the
+order they appear. Reproduction:
+`a_browser_that_restores_its_session_is_launched_once_for_both_windows`.
+
 ## Not bugs
 
 - **S5** Merge or edit after a concurrent Reduce: the decided limit

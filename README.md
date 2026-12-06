@@ -314,6 +314,7 @@ then the command that ran.
 | On the line | Meaning | What to do |
 |---|---|---|
 | `placed` | Its window came up and was moved to its workspace. | Nothing. |
+| `reused … placed` | Nothing was launched for this pin: the same app, started earlier in this login with the identical command, had already reopened a window of its own, and that window was moved here. The `pid` is that earlier process's. | Nothing. See [Apps that restore themselves](#apps-that-restore-themselves). |
 | `MISPLACED on ws N` | Its window came up, but ended on workspace N. | Look for a window rule of yours, or the app itself, moving it. |
 | `NO-SHOW (no window)` | The command ran, but no window of that app appeared. | The captured command does not open a window: [change it](#change-an-apps-launch-command). |
 | `UNMATCHED (…)` | The window list could not be read before launching, so Relaunch only moved a window opened by the very process it started, and none was. Any window the app opened was left where it opened. | Nothing to change; the next boot tries again. If it happens every boot, check `hyprctl clients` works at login. |
@@ -469,11 +470,36 @@ reboot usually is — Brave restores its previous session, including any web
 app or PWA window it had open. Relaunch launches the same web app from its
 pin, and you end up with two.
 
-Relaunch cannot see this coming. At login the browser has not restored
-anything yet, so there is no window to detect, and Relaunch never closes a
-window it did not open. Remove that app from the boot list and let it restore
-itself. A PWA that the browser restores on its own is better left off the list
-entirely.
+When the same app is pinned more than once with the identical command (two
+Brave windows, both `brave`), Relaunch starts it once. Before starting it for
+the next pin, Relaunch checks whether that first process has already opened
+another window of the app, such as one restored from the browser's session.
+If it has, that window goes to the next pin's workspace and nothing more is
+launched; the boot log shows the pin as `reused`. Launching again would only
+hand off to the running browser and open an extra empty window on whatever
+workspace has focus.
+
+- **Which window goes where follows the order they appear, not their
+  content.** Relaunch cannot tell two restored Brave windows apart, so the
+  one you had on workspace 9 may come back on workspace 2 and the other way
+  round.
+- **Only an identical command is reused.** A pin whose command differs
+  (`brave --new-window`, another profile, a URL) is always launched.
+- **A restored window that appears only after its pin was launched** is not
+  taken back; you get the extra window as before.
+
+A web app or PWA window that the browser restores is a different app class,
+and Relaunch cannot see it coming: at login the browser has not restored
+anything yet, and Relaunch never closes a window it did not open. If you get
+two of one, remove that app from the boot list and let the browser restore it.
+
+### Omarchy's floating workspaces
+
+Omarchy can set a workspace to *floating* mode (its workspace-layout toggle,
+saved in `~/.local/state/omarchy/workspace-layouts/`). Omarchy floats every
+window on such a workspace, whatever Relaunch did, so a pin captured as
+tiled comes back floating there. That is Omarchy's setting, not a Relaunch
+fault: switch the workspace back to tiling to get tiled windows.
 
 ### Multiple monitors
 
