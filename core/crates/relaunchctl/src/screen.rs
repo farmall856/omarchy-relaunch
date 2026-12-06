@@ -69,16 +69,12 @@ pub fn keys(bytes: &[u8]) -> Vec<Key> {
                         b'C' => Some(Key::Right),
                         b'D' => Some(Key::Left),
                         b'Z' => Some(Key::Toggle),
-                        b'5' | b'6' => {
-                            if bytes.get(i) == Some(&b'~') {
-                                i += 1;
-                            }
-                            Some(if c == b'5' {
-                                Key::PageUp
-                            } else {
-                                Key::PageDown
-                            })
-                        }
+                        // The `~` that ends these is ignored like any byte.
+                        b'5' | b'6' => Some(if c == b'5' {
+                            Key::PageUp
+                        } else {
+                            Key::PageDown
+                        }),
                         _ => None,
                     }
                 }
@@ -148,7 +144,6 @@ pub fn run(
 pub struct Screen {
     rows: Vec<String>,
     body: usize,
-    width: usize,
     top: usize,
     yes: bool,
 }
@@ -176,7 +171,6 @@ impl Screen {
         Screen {
             rows,
             body: height.saturating_sub(FOOTER).max(1),
-            width,
             top: 0,
             yes: false,
         }
@@ -236,9 +230,7 @@ impl Screen {
             button("Yes", self.yes),
             button("No", !self.yes)
         ));
-        out.iter()
-            .map(|r| r.chars().take(self.width + 8).collect())
-            .collect()
+        out
     }
 }
 
@@ -284,6 +276,47 @@ mod tests {
         assert_eq!(answer(&[3]), Some(Answer::No));
         assert_eq!(answer(b"q"), Some(Answer::No));
         assert_eq!(answer(b"\x1b[A\x1b[B\x1b[5~\x1b[6~ jkx"), None);
+    }
+
+    #[test]
+    fn each_key_is_read_from_its_bytes() {
+        use Key::{Down, Enter, Left, PageDown, PageUp, Right, Toggle, Up};
+        assert_eq!(keys(b"jk l h"), [Down, Up, PageDown, Right, PageDown, Left]);
+        assert_eq!(
+            keys(b"\x1b[A\x1b[B\x1b[C\x1b[D\x1bOA\x1b[Z"),
+            [Up, Down, Right, Left, Up, Toggle]
+        );
+        assert_eq!(keys(b"\x1b[5~\x1b[6~\r"), [PageUp, PageDown, Enter]);
+        assert_eq!(keys(b"\x1b[5\x1b[6"), [PageUp, PageDown]);
+        assert_eq!(keys(b"\x1b[Xj"), [Down]);
+        assert_eq!(keys(b"\n\t"), [Enter, Toggle]);
+    }
+
+    #[test]
+    fn scrolling_moves_by_a_line_and_a_page() {
+        let mut s = Screen::new(&lines(100), 80, 24);
+        let first = |s: &Screen| s.frame(Duration::from_secs(1)).first().cloned().unwrap();
+        s.key(Key::Down);
+        assert_eq!(first(&s), "line 2");
+        s.key(Key::PageDown);
+        assert_eq!(first(&s), "line 22");
+        s.key(Key::PageUp);
+        s.key(Key::Up);
+        assert_eq!(first(&s), "line 1");
+        s.key(Key::Up);
+        assert_eq!(first(&s), "line 1");
+    }
+
+    #[test]
+    fn the_scroll_hint_shows_only_when_the_list_does_not_fit() {
+        let hint = |n: usize| {
+            Screen::new(&lines(n), 80, 24)
+                .frame(Duration::from_secs(1))
+                .iter()
+                .any(|r| r.contains("to scroll"))
+        };
+        assert!(!hint(20));
+        assert!(hint(21));
     }
 
     #[test]

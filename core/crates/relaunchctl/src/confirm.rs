@@ -205,7 +205,7 @@ pub fn review<D: Desk>(desk: &mut D) -> Result<bool, String> {
     let yes = match desk.confirm(&render(&shown), &d) {
         Answer::Yes => true,
         Answer::No => false,
-        Answer::Expired => return Err("time ran out, so nothing was signed".into()),
+        Answer::Expired => return Err("time ran out".into()),
     };
     desk.decide(&d, yes)?;
     Ok(yes)
