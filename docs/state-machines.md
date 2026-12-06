@@ -44,8 +44,9 @@ transaction (`Prepared`, `Authorizing`) owned by one D-Bus connection; one
 - Lease end: TTL 180 s (`expired_at`: `now - created >= ttl`); a disconnect
   reaches `invalidate_sender` through NameOwnerChanged.
 
-**Atomicity, as modelled:** each lock hold is one TLA+ action; the polkit
-challenge is split into ask and answer; the disconnect is two steps (the
+**Atomicity, as modelled:** each lock hold is one TLA+ action; the
+challenge (root's review for Authorize, polkit for Purge) is split into ask
+and answer; the disconnect is two steps (the
 connection leaves, then the watcher runs), which is what makes
 `Reachable_CommitForGone` reachable: a check that has already answered can
 still commit for a connection that has left but has not yet been seen to
@@ -60,7 +61,7 @@ meant to catch them.
 
 **Model-based test:** `core/proptests/tests/txn.rs` drives the real `Engine`
 with random Prepare/Authorize/Reduce/Purge/Disconnect/Tick sequences across
-three senders, including a Reduce during a running polkit check, and checks
+three senders, including a Reduce during a running check, and checks
 pending state, generation and signature after every step. Its checks map
 to the model's invariants:
 

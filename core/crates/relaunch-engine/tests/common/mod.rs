@@ -40,6 +40,11 @@ impl World {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env_clear()
+            .env(
+                "DBUS_SYSTEM_BUS_ADDRESS",
+                "unix:path=/nonexistent/relaunch-test-bus",
+            )
+            .env("HYPRLAND_INSTANCE_SIGNATURE", "relaunch-test-nonexistent")
             .env("PATH", "/usr/bin:/bin")
             .env("HOME", self.0.join("home"))
             .env("XDG_CONFIG_HOME", self.0.join("home/.config"))

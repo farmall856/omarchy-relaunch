@@ -34,6 +34,21 @@ isolate() {
   # The toolchain stays where it is installed.
   [[ -z "${CARGO_HOME:-}" && -d "$ISOLATE_REAL_HOME/.cargo" ]] && export CARGO_HOME="$ISOLATE_REAL_HOME/.cargo"
   [[ -z "${RUSTUP_HOME:-}" && -d "$ISOLATE_REAL_HOME/.rustup" ]] && export RUSTUP_HOME="$ISOLATE_REAL_HOME/.rustup"
+  # Nothing under test reaches the live desktop: the system bus (relaunchd,
+  # polkit) and Hyprland's socket point at nothing, so a mutated or mistaken
+  # path that names an installed program still fails. The live checks that
+  # read this desktop's windows on purpose name the real Hyprland themselves.
+  if [[ -z "${ISOLATE_DEAD_ENDPOINTS:-}" ]]; then
+    export ISOLATE_REAL_HYPRLAND="${HYPRLAND_INSTANCE_SIGNATURE:-}" ISOLATE_DEAD_ENDPOINTS=1
+  fi
+  export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent/relaunch-test-bus
+  # A live check (ISOLATE_LIVE_HYPRLAND=1, set by the gate's live() alone)
+  # reads this desktop's windows on purpose; everything else gets nothing.
+  if [[ "${ISOLATE_LIVE_HYPRLAND:-}" == 1 && -n "${ISOLATE_REAL_HYPRLAND:-}" ]]; then
+    export HYPRLAND_INSTANCE_SIGNATURE="$ISOLATE_REAL_HYPRLAND"
+  else
+    export HYPRLAND_INSTANCE_SIGNATURE=relaunch-test-nonexistent
+  fi
   export ISOLATE_ROOT="$root"
   export HOME="$root/home" XDG_CONFIG_HOME="$root/home/.config" XDG_DATA_HOME="$root/home/.local/share" \
     XDG_STATE_HOME="$root/home/.local/state" XDG_CACHE_HOME="$root/home/.cache"

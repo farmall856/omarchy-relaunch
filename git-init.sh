@@ -26,7 +26,7 @@ else
 
 Save the current app->workspace layout and relaunch apps into the right
 workspaces after a reboot or crash. QML bar widget and panel, with a Rust
-engine, a polkit-gated signing service and a login-time launcher in core/."
+engine, a signing service gated by root's review and a login-time launcher in core/."
   echo "initial commit created."
 fi
 

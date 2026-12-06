@@ -1228,15 +1228,6 @@ mod tests {
         assert!(!out_of_date(&env, &base_at(Some(1))));
     }
 
-    #[test]
-    fn a_sandboxed_config_dir_reads_no_store() {
-        let named = Env::from_vars(
-            |n| (n == "RELAUNCH_CONFIG_DIR").then(|| "/tmp/probe".into()),
-            &crate::env::sandbox_dirs(Path::new("/nonexistent/relaunch-test")),
-        );
-        assert_eq!(named.state_root, None);
-    }
-
     fn with_config(env: &mut Env, root: &Path, gen: u64, entries: &[Entry]) {
         let dir = root.join("config");
         std::fs::create_dir_all(&dir).unwrap();

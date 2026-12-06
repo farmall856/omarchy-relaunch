@@ -263,8 +263,10 @@ something only you can approve.
   differ, answer No), a summary line, every change first with *was* and
   *now*, then the unchanged apps. Commands and folders read exactly as in
   the panel's edit field. **d** shows every signed field of every app.
-  Answer with **y** or **n**, or select with the arrows or Tab and press
-  Enter; **No** is selected first. A countdown shows how long the service
+  Select **Yes** with **y**, the arrows or Tab, then press Enter; **n**,
+  **q** or Esc answers No at once. **No** is selected first. Keys count only
+  once you have stopped typing for a second after the list appears, so the
+  end of a password typed past a fingerprint prompt cannot answer. A countdown shows how long the service
   still waits; at zero nothing is signed and the panel says time ran out.
   The service signs only the list whose digest root's program showed, so a
   change swapped in after you looked is refused. The panel closes when the
@@ -498,6 +500,10 @@ workspace has focus.
   differs (`brave --new-window`, another profile, a URL) is always launched.
 - **A restored window that appears only after its pin was launched** is not
   taken back; you get the extra window as before.
+- **Any window of that app counts.** If the earlier launch first opens a
+  short-lived window of the same class (a profile picker, a sign-in dialog),
+  that window is taken for the pin and nothing more is launched; when it
+  closes, the pin shows as `no-show`. Open the app yourself after login.
 
 A web app or PWA window that the browser restores is a different app class,
 and Relaunch cannot see it coming: at login the browser has not restored

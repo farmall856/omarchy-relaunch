@@ -23,8 +23,8 @@ EOF
 }
 
 # Removal only: an upgrade does not run this, so keys and signed lists survive
-# it. A relaunchd still running can sign nothing more: its polkit actions went
-# with the package, and its keys go here.
+# it. A relaunchd still running can sign nothing more: root's review program
+# went with the package, and its keys go here.
 post_remove() {
   rm -rf /var/lib/omarchy-relaunch
   cat <<'EOF'

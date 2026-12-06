@@ -55,7 +55,7 @@ install -m 0644 "$REPO/packaging/polkit/00-io.github.laytonf.relaunch.rules" /us
 echo "== D-Bus activation file (starts relaunchd on demand, as root)"
 install -m 0644 "$REPO/packaging/dbus/io.github.laytonf.Relaunch1.service" /usr/share/dbus-1/system-services/io.github.laytonf.Relaunch1.service
 
-echo "== D-Bus policy (root owns the name; any user may call; polkit gates authority)"
+echo "== D-Bus policy (root owns the name; any user may call; root's review gates signing)"
 install -m 0644 "$REPO/packaging/dbus/io.github.laytonf.Relaunch1.conf"    /usr/share/dbus-1/system.d/io.github.laytonf.Relaunch1.conf
 
 echo "== root anchor loader hyprland.lua runs at login (root 0644)"

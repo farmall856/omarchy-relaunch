@@ -40,8 +40,12 @@ the Yes comes from that person. The program does what it can for both. It
 draws and reads only on the controlling terminal (`/dev/tty`), never on
 standard output. It turns off line wrap and places every row itself,
 measuring every non-ASCII character as two cells, so no row can push another
-off the screen. It discards anything typed before the list appeared, and it
-reads each escape sequence to its end, so no byte of one can answer.
+off the screen. Nothing typed counts until a second has passed with nothing
+typed after the list appeared, so typing under way when it opened (the rest
+of a password once a fingerprint was accepted, say) is dropped. No single key
+answers Yes: `y` only selects it, and Enter submits the selection. Each escape
+sequence is read to its end, even across two reads, so no byte of one is a
+key.
 
 **Outside the boundary: a process running as the user that owns the
 terminal.** Such a process can read the sudo password as it is typed, and

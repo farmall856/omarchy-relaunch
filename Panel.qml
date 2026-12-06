@@ -521,6 +521,7 @@ Panel {
     proc.op = op
     proc.didStart = false
     proc.reported = false
+    proc.cutOff = false
     proc.exited = false
     proc.outDone = false
     proc.errDone = false
@@ -541,7 +542,9 @@ Panel {
         if (lines[i].indexOf(key + " ") === 0) return lines[i].slice(key.length + 1)
       return null
     }
-    if (proc === coreProbeProc) {
+    if (proc === coreProbeProc && proc.cutOff) {
+      root.core.probeEnded(proc.op, { failed: true })
+    } else if (proc === coreProbeProc) {
       root.core.probeEnded(proc.op, { core: lines.indexOf("core") >= 0, wired: lines.indexOf("wired") >= 0, canInstall: lines.indexOf("tools") >= 0,
         version: field("version"), stamp: field("stamp") })
     } else if (proc === coreUpdatesProc) {
@@ -588,12 +591,14 @@ Panel {
     function progress() {
       if (cproc.exited && (!cproc.waitStreams || (cproc.outDone && cproc.errDone))) root.coreProcEnded(cproc)
     }
-    // A stream a leftover child still holds open never finishes: report with
-    // what arrived a little after the exit, so the panel is never stuck.
+    // A stream a leftover child still holds open never finishes, and its text
+    // arrives only when it does: a little after the exit, report the process
+    // as cut off (no output), so the panel is never stuck.
+    property bool cutOff: false
     property Timer streamGrace: Timer {
       interval: root.streamGraceMs
       running: cproc.exited && !cproc.reported
-      onTriggered: { cproc.outDone = true; cproc.errDone = true; cproc.progress() }
+      onTriggered: { cproc.cutOff = true; cproc.outDone = true; cproc.errDone = true; cproc.progress() }
     }
     onStarted: { cproc.didStart = true }
     onExited: function(code) { cproc.exitCode = code; cproc.exited = true; cproc.progress() }

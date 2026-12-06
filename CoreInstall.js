@@ -142,9 +142,17 @@ function create(fx) {
 
     // r = { core: bool, wired: bool, canInstall: bool, version: string|null,
     // stamp: string|null }; wired is whether hyprland.lua has the login line.
+    // r = { failed: true } when the probe never finished: nothing is known, so
+    // nothing changes but the message.
     probeEnded: function (op, r) {
       if (op !== s.op || !s.probing) return
       s.probing = false
+      if (r && r.failed) {
+        s.message = "Could not check the boot tools: the check did not finish. Use Check again, or reopen the panel."
+        s.isError = true
+        render()
+        return
+      }
       s.canInstall = !!(r && r.canInstall)
       var core = !!(r && r.core)
       s.version = core && r.version ? String(r.version) : null

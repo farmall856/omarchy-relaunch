@@ -1,6 +1,6 @@
 [package]
 name = "relaunchd"
-description = "Root D-Bus authority for Relaunch: per-uid keys, polkit-gated signing"
+description = "Root D-Bus authority for Relaunch: per-uid keys, signing only what root's review showed"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

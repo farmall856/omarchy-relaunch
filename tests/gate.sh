@@ -34,27 +34,14 @@ set -euo pipefail
 # a stray RELAUNCH_RELAUNCHCTL (or any other) cannot point a test at the
 # installed service.
 while IFS= read -r v; do unset "$v"; done < <(compgen -e | grep -E '^(RELAUNCH_|HYPRCTL$)')
-# Nothing under test reaches the live desktop: the system bus (relaunchd,
-# polkit) and Hyprland's socket point at nothing, for every step, mutants
-# included. A mutated path that names an installed program still fails here.
-export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent/relaunch-test-bus
-export HYPRLAND_INSTANCE_SIGNATURE=relaunch-test-nonexistent
-
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CORE="$ROOT/core"
 export CARGO_BUILD_JOBS=4
 # The bash engine, kept as the differential oracle until it is retired.
 ORACLE="$ROOT/tests/oracle/relaunch"
 
-# The real config dir, read before isolating, to prove the gate leaves it alone.
-LIVE_CONFIG="$(getent passwd "$(id -u)" | cut -d: -f6)/.config/omarchy-relaunch"
-live_config() { # every entry's path, type, mode, size and content hash
-  if [[ -e "$LIVE_CONFIG" ]]; then
-    (cd "$LIVE_CONFIG" && find . -printf '%p %y %m %s\n' | sort && find . -type f -print0 | sort -z | xargs -0r sha256sum)
-  else
-    printf 'absent\n'
-  fi
-}
+# shellcheck source=tests/lib/live-state.sh
+. "$ROOT/tests/lib/live-state.sh"
 LIVE_CONFIG_BEFORE="$(live_config)"
 
 GATE_ROOT="$(mktemp -d)"
@@ -64,7 +51,7 @@ isolate "$GATE_ROOT"
 trap isolate_cleanup EXIT
 
 # Shell that must stay shellcheck-clean.
-SHELLCHECK_STRICT=(relaunch bin/gate tests/tla.sh docs/tla/gen-cfgs.sh install.sh git-init.sh tests/gate.sh tests/check-notices.sh tests/check-docs.sh tests/capture-test.sh tests/hooks-test.sh tests/install-test.sh tests/anchor-lua-test.sh tests/live-list.sh tests/differential.sh tests/differential/world.sh tests/restore-parity.sh tests/pkgbuild-test.sh packaging/boot-tools.sh packaging/pin-release.sh tests/boot-tools-test.sh tests/isolate-test.sh tests/lib/isolate.sh tests/mutants-shell.sh)
+SHELLCHECK_STRICT=(relaunch bin/gate tests/tla.sh docs/tla/gen-cfgs.sh install.sh git-init.sh tests/gate.sh tests/check-notices.sh tests/check-docs.sh tests/capture-test.sh tests/hooks-test.sh tests/install-test.sh tests/anchor-lua-test.sh tests/live-list.sh tests/differential.sh tests/differential/world.sh tests/restore-parity.sh tests/pkgbuild-test.sh packaging/boot-tools.sh packaging/pin-release.sh tests/boot-tools-test.sh tests/isolate-test.sh tests/lib/isolate.sh tests/lib/live-state.sh tests/mutants-shell.sh)
 # Reported, not enforced (see header).
 SHELLCHECK_REPORT=(tests/oracle/relaunch tests/relaunch-test.sh)
 
@@ -82,20 +69,6 @@ RUST_PORTED_CASES='^(install-signed|boot-|ensure-hooks|uninstall|probe-|index-du
 
 step() { printf '\n==> %s\n' "$1"; }
 
-# The live key store must come through the gate untouched: no test may reach
-# the installed authority service (an un-stubbed `relaunchctl purge` deletes
-# this user's signing key, and the next login launches nothing).
-LIVE_STORE="/var/lib/omarchy-relaunch/$(id -u)"
-live_store() { # the store's public state and the key file's identity, or "absent"
-  if [[ -e "$LIVE_STORE/public.json" ]]; then
-    stat -c '%i %s %Y' "$LIVE_STORE/public.json"
-    sha256sum <"$LIVE_STORE/public.json"
-    # Unreadable (0600 root), but its inode, size and mtime are not.
-    stat -c 'signing.key %i %s %Y' "$LIVE_STORE/signing.key" 2>/dev/null || printf 'signing.key absent\n'
-  else
-    printf 'absent\n'
-  fi
-}
 LIVE_STORE_BEFORE="$(live_store)"
 
 step "the isolation guard"
@@ -105,7 +78,7 @@ leaks="$(cd "$CORE" && grep -rnE 'paths::base_dirs\(\)|BaseDirectories::new\(\)|
   | grep -vE '^crates/relaunch-sys/src/paths\.rs:|^crates/relaunch-engine/src/main\.rs:|^crates/relaunch-engine/src/env\.rs:[0-9]+:( *&relaunch_sys::paths::base_dirs\(\),| *pub fn from_process\(\)| *let mut dirs = xdg::BaseDirectories::new\(\);)' || true)"
 [[ -z "$leaks" ]] || { printf 'a test reads the process XDG dirs:\n%s\n' "$leaks" >&2; exit 1; }
 # A unit test's Env comes from Env::for_test, which names no installed component.
-bare="$(cd "$CORE" && grep -rn 'Env::from_vars(|_| None' crates/*/src | grep -v '^crates/relaunch-engine/src/env\.rs:' || true)"
+bare="$(cd "$CORE" && grep -rn 'Env::from_vars(' crates/*/src crates/*/tests | grep -v '^crates/relaunch-engine/src/env\.rs:' || true)"
 [[ -z "$bare" ]] || { printf 'a test builds an Env that can name installed components; use Env::for_test:\n%s\n' "$bare" >&2; exit 1; }
 (cd "$CORE" && cargo test -p relaunchctl --test dead_bus --quiet -- --ignored)
 
@@ -171,14 +144,17 @@ printf '    release.yml: every action pinned by commit, the container by digest\
 step "the root anchor loader (packaging/lua/anchor.lua), executed"
 "$ROOT/tests/anchor-lua-test.sh"
 
-step "the polkit rule (packaging/polkit), executed for both actions"
+step "the polkit rule (packaging/polkit), executed for the purge action"
 node --test "$ROOT/tests/polkit-rule.test.js" >/dev/null
 
 step "differential: LIVE, bash vs Rust (ported cases)"
-if hyprctl clients -j >/dev/null 2>&1; then
-  "$ROOT/tests/differential.sh" --live --cases="$RUST_LIVE_CASES" "$ORACLE" "$CORE/target/debug/relaunch"
-  "$ROOT/tests/live-list.sh" "$CORE/target/debug/relaunch"
-  "$ROOT/tests/restore-parity.sh" --live "$CORE/target/debug/relaunch" "$CORE/target/debug/relaunch-anchor"
+# These read this desktop's windows on purpose, so they alone get the real
+# Hyprland socket; the system bus stays dead.
+live() { ISOLATE_LIVE_HYPRLAND=1 HYPRLAND_INSTANCE_SIGNATURE="$ISOLATE_REAL_HYPRLAND" "$@"; }
+if [[ -n "$ISOLATE_REAL_HYPRLAND" ]] && live hyprctl clients -j >/dev/null 2>&1; then
+  live "$ROOT/tests/differential.sh" --live --cases="$RUST_LIVE_CASES" "$ORACLE" "$CORE/target/debug/relaunch"
+  live "$ROOT/tests/live-list.sh" "$CORE/target/debug/relaunch"
+  live "$ROOT/tests/restore-parity.sh" --live "$CORE/target/debug/relaunch" "$CORE/target/debug/relaunch-anchor"
 else
   printf '    skipped: no Hyprland session reachable\n'
 fi

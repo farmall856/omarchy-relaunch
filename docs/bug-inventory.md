@@ -204,6 +204,22 @@ against the code; line numbers are the audit's.
 - Reuse at boot does not read the reused pin's own launcher (nothing of it
   runs; the pin is signed).
 
+**Notes from the Fable and Gemini reviews of bb52241, not fixed**
+- `ensure_hooks` creates the config dir, `overrides.json` and the rules copy
+  before it fails on a missing `hyprland.lua` (uninstall removes them).
+- `hooked()` reports an over-size `hyprland.lua` as "missing or not a regular
+  file".
+- relaunchd's early-cancel queue keeps purge and finished check ids until
+  they are evicted (bounded at 1024; safe, the engine re-checks after an
+  answer).
+- Root's review runs `/usr/bin/stty size` on every tick; a failure falls back
+  to 24x80 and lays the list out again.
+- Reuse at boot depends on `uwsm-app` running the app in place (scope units,
+  the default); with `UWSM_APP_UNIT_TYPE=service` the pid never matches and
+  boot launches as before.
+- A child whose `running` drops without `onExited` is not recovered by the
+  stream grace (`Panel.qml` CoreProc, propose, commit).
+
 **Docs, should-fix, not yet done** (audit Part 2 numbering)
 - 7 README's boot-log examples (`NO-SHOW (no window)` is not what the log
   prints) and panel UI omissions.

@@ -17,7 +17,7 @@ pub enum Answer {
 /// A key the screen understands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
-    /// `y`: answer Yes at once.
+    /// `y`: select Yes; Enter then submits it.
     Yes,
     /// `n`: answer No at once.
     No,
@@ -82,8 +82,15 @@ pub fn keys(bytes: &[u8]) -> Vec<Key> {
 /// The key of the escape sequence whose bytes after Esc are `rest`, and how
 /// many of them it takes.
 fn escape_sequence(rest: &[u8]) -> (Option<Key>, usize) {
+    let (key, used, _) = escape_sequence_ends(rest);
+    (key, used)
+}
+
+/// [`escape_sequence`], and whether the sequence ended within `rest` (a lone
+/// Esc at the end has not: more of it may still be on its way).
+fn escape_sequence_ends(rest: &[u8]) -> (Option<Key>, usize, bool) {
     let Some(&kind) = rest.first() else {
-        return (Some(Key::Cancel), 0);
+        return (Some(Key::Cancel), 0, false);
     };
     match kind {
         b'[' | b'O' => {
@@ -107,25 +114,48 @@ fn escape_sequence(rest: &[u8]) -> (Option<Key>, usize) {
                 (b"6", Some(b'~')) if kind == b'[' => Some(Key::PageDown),
                 _ => None,
             };
-            (key, used)
+            (key, used, fin.is_some() || rest.len() > 1 + params)
         }
         b']' | b'P' | b'_' | b'^' | b'X' => {
             let mut used = 1;
             while let Some(&c) = rest.get(used) {
                 used += 1;
                 if c == 7 {
-                    break;
+                    return (None, used, true);
                 }
                 if c == 0x1b && rest.get(used) == Some(&b'\\') {
                     used += 1;
-                    break;
+                    return (None, used, true);
                 }
             }
-            (None, used)
+            (None, used, false)
         }
-        _ => (None, 1),
+        _ => (None, 1, true),
     }
 }
+
+/// How many leading bytes of `bytes` hold only whole keys: the rest is an
+/// escape sequence (or a lone Esc) that the next read may finish.
+#[must_use]
+pub fn whole_keys(bytes: &[u8]) -> usize {
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        if b == 0x1b {
+            let (_, used, ended) = escape_sequence_ends(bytes.get(i + 1..).unwrap_or_default());
+            if !ended {
+                return i;
+            }
+            i += used;
+        }
+        i += 1;
+    }
+    i
+}
+
+/// Idle ticks with nothing typed before a key counts: typing that was under
+/// way when the list appeared (the rest of a password once a fingerprint was
+/// accepted, say) is dropped until the person stops and reads.
+pub const QUIET_TICKS: u32 = 4;
 
 /// The time left as `m:ss`, rounded up, so it reads 0:00 only at the end.
 #[must_use]
@@ -157,13 +187,17 @@ pub enum Input {
 /// Run the screen until an answer. Each round reads the time left from
 /// relaunchd (`left`, the one deadline; there is no local timer), ends as
 /// [`Answer::Expired`] when relaunchd no longer waits, draws, then waits one
-/// tick for input.
+/// tick for input. Nothing typed counts until [`QUIET_TICKS`] idle ticks
+/// have passed with nothing typed; an escape sequence split between two reads
+/// is read whole, and one still unfinished at an idle tick is read as it is.
 pub fn run(
     screen: &mut Screen,
     mut left: impl FnMut() -> Option<Duration>,
     mut input: impl FnMut() -> Input,
     mut draw: impl FnMut(&[String]),
 ) -> Answer {
+    let mut quiet = 0;
+    let mut pending: Vec<u8> = Vec::new();
     loop {
         let now = left();
         let Some(time) = now.filter(|_| !expired(now)) else {
@@ -171,12 +205,26 @@ pub fn run(
         };
         draw(&screen.frame(time));
         match input() {
+            Input::Bytes(_) if quiet < QUIET_TICKS => {
+                quiet = 0;
+                pending.clear();
+            }
             Input::Bytes(b) => {
-                if let Some(a) = keys(&b).into_iter().find_map(|k| screen.key(k)) {
+                pending.extend(b);
+                let whole = whole_keys(&pending);
+                let rest = pending.split_off(whole);
+                if let Some(a) = keys(&pending).into_iter().find_map(|k| screen.key(k)) {
+                    return a;
+                }
+                pending = rest;
+            }
+            Input::Idle => {
+                quiet = quiet.saturating_add(1);
+                let left_over = std::mem::take(&mut pending);
+                if let Some(a) = keys(&left_over).into_iter().find_map(|k| screen.key(k)) {
                     return a;
                 }
             }
-            Input::Idle => {}
             Input::Resize(width, height) => screen.resize(width, height),
             Input::Closed => return Answer::No,
         }
@@ -328,7 +376,8 @@ const FOOTER: usize = 4;
 const MIN_WIDTH: usize = 4;
 
 /// The keys, on the screen; `d` first, so a narrow terminal still shows it.
-pub const HELP: &str = "d shows everything signed  y/n answer  Tab select  Enter submit  PgUp/PgDn";
+pub const HELP: &str =
+    "d shows everything signed  y/Tab select  Enter submit  n/q/Esc No  PgUp/PgDn";
 
 impl Screen {
     /// A screen for `views`, `width` x `height` characters, the default view,
@@ -375,11 +424,10 @@ impl Screen {
     /// Apply a key; the answer if it ends the review.
     pub fn key(&mut self, key: Key) -> Option<Answer> {
         match key {
-            Key::Yes => return Some(Answer::Yes),
             Key::No | Key::Cancel => return Some(Answer::No),
             Key::Enter => return Some(if self.yes { Answer::Yes } else { Answer::No }),
             Key::Toggle => self.yes = !self.yes,
-            Key::Left => self.yes = true,
+            Key::Yes | Key::Left => self.yes = true,
             Key::Right => self.yes = false,
             Key::Detail => {
                 self.full = !self.full;
@@ -473,10 +521,13 @@ mod tests {
     }
 
     #[test]
-    fn y_and_n_answer_at_once() {
-        assert_eq!(answer(b"y"), Some(Answer::Yes));
-        assert_eq!(answer(b"Y"), Some(Answer::Yes));
+    fn y_only_selects_yes_and_n_answers_no_at_once() {
+        assert_eq!(answer(b"y"), None);
+        assert_eq!(answer(b"Y"), None);
+        assert_eq!(answer(b"y\r"), Some(Answer::Yes));
+        assert_eq!(answer(b"yl\r"), Some(Answer::No));
         assert_eq!(answer(b"n"), Some(Answer::No));
+        assert_eq!(answer(b"yn"), Some(Answer::No));
         assert_eq!(answer(b"\t\x1b[Cn"), Some(Answer::No));
     }
 
@@ -826,12 +877,14 @@ mod tests {
     fn a_resize_lays_the_list_out_again_and_keeps_the_answer_open() {
         let v = lines(30);
         let mut s = Screen::new(&v, 80, 24);
-        let mut inputs = vec![
-            Input::Resize(20, 10),
-            Input::Bytes(b"\x1b[6~".to_vec()),
-            Input::Resize(80, 40),
-        ]
-        .into_iter();
+        let mut inputs = idle(QUIET_TICKS)
+            .chain([
+                Input::Resize(20, 10),
+                Input::Bytes(b"\x1b[6~".to_vec()),
+                Input::Resize(80, 40),
+            ])
+            .collect::<Vec<_>>()
+            .into_iter();
         let mut frames = Vec::new();
         let a = run(
             &mut s,
@@ -840,6 +893,7 @@ mod tests {
             |f| frames.push(f.to_vec()),
         );
         assert_eq!(a, Answer::No);
+        let frames = frames.split_off(QUIET_TICKS as usize);
         let heights: Vec<usize> = frames.iter().map(Vec::len).collect();
         assert_eq!(heights, [24, 10, 10, 40]);
         assert!(
@@ -866,12 +920,14 @@ mod tests {
     /// person typing `typed` in turn (then idle); the answer and every frame.
     fn session(times: &[Option<u64>], typed: &[&[u8]]) -> (Answer, Vec<Vec<String>>) {
         let mut s = Screen::new(&lines(30), 80, 24);
-        let mut times = times.iter().copied();
+        // The quiet ticks before typing counts are drawn with the first time.
+        let mut times = std::iter::repeat_n(times.first().copied().flatten(), QUIET_TICKS as usize)
+            .chain(times.iter().copied());
         // After what was typed: a few idle ticks, then the terminal closes,
         // so a screen that ignores relaunchd's time ends (as No) and fails.
-        let mut typed = typed
-            .iter()
-            .map(|b| Input::Bytes(b.to_vec()))
+        let mut typed = std::iter::repeat_with(|| Input::Idle)
+            .take(QUIET_TICKS as usize)
+            .chain(typed.iter().map(|b| Input::Bytes(b.to_vec())))
             .chain(std::iter::repeat_with(|| Input::Idle).take(10));
         let mut frames = Vec::new();
         let a = run(
@@ -880,7 +936,8 @@ mod tests {
             || typed.next().unwrap_or(Input::Closed),
             |f| frames.push(f.to_vec()),
         );
-        (a, frames)
+        let quiet = frames.len().min(QUIET_TICKS as usize);
+        (a, frames.split_off(quiet))
     }
 
     #[test]
@@ -905,7 +962,7 @@ mod tests {
         assert_eq!(session(&[Some(5000), Some(0)], &[b"\t"]).0, Answer::Expired);
         assert_eq!(session(&[None], &[]).0, Answer::Expired);
         assert_eq!(
-            session(&[Some(5000), Some(4000)], &[b"", b"y"]).0,
+            session(&[Some(5000), Some(4000), Some(3000)], &[b"", b"y", b"\r"]).0,
             Answer::Yes
         );
         let mut s = Screen::new(&lines(3), 80, 24);
@@ -916,6 +973,78 @@ mod tests {
             |_| {},
         );
         assert_eq!(a, Answer::No);
+    }
+
+    /// Run with plenty of time and these inputs; the answer, if any.
+    fn typed(inputs: Vec<Input>) -> Answer {
+        let mut s = Screen::new(&lines(3), 80, 24);
+        let mut inputs = inputs.into_iter();
+        run(
+            &mut s,
+            || Some(Duration::from_secs(60)),
+            || inputs.next().unwrap_or(Input::Closed),
+            |_| {},
+        )
+    }
+
+    fn idle(n: u32) -> impl Iterator<Item = Input> {
+        std::iter::repeat_with(|| Input::Idle).take(n as usize)
+    }
+
+    #[test]
+    fn typing_under_way_when_the_list_appears_never_answers() {
+        let bytes = |b: &[u8]| Input::Bytes(b.to_vec());
+        // Typed with no pause: dropped, however it ends.
+        let burst: Vec<Input> = [&b"pass"[..], b"y", b"\r", b"\x1b[D\r"]
+            .map(bytes)
+            .into_iter()
+            .collect();
+        assert_eq!(typed(burst), Answer::No, "the terminal closed unanswered");
+        // A pause shorter than the quiet time starts it again.
+        let mut v: Vec<Input> = vec![bytes(b"ab")];
+        v.extend(idle(QUIET_TICKS - 1));
+        v.push(bytes(b"y\r"));
+        assert_eq!(typed(v), Answer::No);
+        // Once it has been quiet, a key counts.
+        let mut v: Vec<Input> = vec![bytes(b"ab")];
+        v.extend(idle(QUIET_TICKS));
+        v.push(bytes(b"y\r"));
+        assert_eq!(typed(v), Answer::Yes);
+    }
+
+    #[test]
+    fn an_escape_sequence_split_between_reads_is_read_whole() {
+        let bytes = |b: &[u8]| Input::Bytes(b.to_vec());
+        let quiet = || idle(QUIET_TICKS);
+        // Shift-Tab split after Esc and after the bracket: one Toggle, not Cancel.
+        let v: Vec<Input> = quiet()
+            .chain([bytes(b"\x1b"), bytes(b"[Z"), bytes(b"\r")])
+            .collect();
+        assert_eq!(typed(v), Answer::Yes);
+        let v: Vec<Input> = quiet().chain([bytes(b"\x1b["), bytes(b"Z\r")]).collect();
+        assert_eq!(typed(v), Answer::Yes);
+        // A string split across reads: none of its bytes is a key.
+        let v: Vec<Input> = quiet()
+            .chain([bytes(b"\x1b]0;y"), bytes(b"\r\x07y\r")])
+            .collect();
+        assert_eq!(typed(v), Answer::Yes);
+        let v: Vec<Input> = quiet()
+            .chain([bytes(b"\x1b]0;"), bytes(b"y\r\x07"), bytes(b"\r")])
+            .collect();
+        assert_eq!(typed(v), Answer::No);
+        // A lone Esc is Cancel once nothing follows it.
+        let v: Vec<Input> = quiet().chain([bytes(b"y\x1b")]).chain(idle(1)).collect();
+        assert_eq!(typed(v), Answer::No);
+        assert_eq!(whole_keys(b"ab\x1b[1;"), 2);
+        assert_eq!(whole_keys(b"ab\x1b[A"), 5);
+        assert_eq!(whole_keys(b"\x1b]0;x\x1b\\z"), 8);
+        assert_eq!(whole_keys(b"\x1b]0;x"), 0);
+        assert_eq!(whole_keys(b"\x1b"), 0);
+        assert_eq!(whole_keys(b"\x1bx"), 2);
+        // A malformed CSI ends at its first byte that is no parameter.
+        assert_eq!(whole_keys(b"\x1b[1\x01x"), 5);
+        // After a whole string the count goes on from its end.
+        assert_eq!(whole_keys(b"ab\x1b]xy\x07"), 7);
     }
 
     #[test]

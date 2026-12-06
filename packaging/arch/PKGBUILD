@@ -10,8 +10,9 @@
 # The user-space bar widget (the plugin QML) is NOT shipped here; it is installed
 # through the Omarchy plugin marketplace (`omarchy plugin add <url>`). This
 # package provides only the root components the marketplace path cannot:
-# relaunchd (the polkit-gated signing authority), relaunch-anchor (the login
-# verifier), the relaunch engine + relaunchctl, the polkit action/rule, the D-Bus
+# relaunchd (the signing authority, which signs only what root's review shows),
+# relaunch-anchor (the login verifier), the relaunch engine + relaunchctl, the
+# polkit action and rule for removal, the D-Bus
 # activation, the anchor loader, and the systemd unit.
 
 pkgname=omarchy-relaunch

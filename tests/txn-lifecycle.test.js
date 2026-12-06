@@ -544,6 +544,22 @@ test("installed on open: the normal panel, nothing run", () => {
   assert.equal(h.count("install") + h.count("wire") + h.count("ready"), 0)
 })
 
+test("a probe that never finished is an error, not a missing install", () => {
+  const h = coreHarness()
+  h.c.check()
+  const before = h.s.phase
+  h.c.probeEnded(h.lastOp("probe"), { failed: true })
+  assert.equal(h.s.phase, before)
+  assert.notEqual(h.s.phase, "missing")
+  assert.equal(h.s.isError, true)
+  assert.equal(h.s.canInstall, false)
+  assert.equal(h.count("install") + h.count("wire"), 0)
+  // Check again probes once more and an answer then counts.
+  assert.equal(h.c.check(), true)
+  h.c.probeEnded(h.lastOp("probe"), HERE)
+  assert.equal(h.s.phase, "ready")
+})
+
 test("missing on open shows the install surface", () => {
   const h = coreHarness()
   h.c.check()

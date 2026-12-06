@@ -744,6 +744,11 @@ fn boot_reports_replace_a_planted_link_and_never_write_through_it() {
     let status = std::process::Command::new(env!("CARGO_BIN_EXE_relaunch-anchor"))
         .arg("boot")
         .env_clear()
+        .env(
+            "DBUS_SYSTEM_BUS_ADDRESS",
+            "unix:path=/nonexistent/relaunch-test-bus",
+        )
+        .env("HYPRLAND_INSTANCE_SIGNATURE", "relaunch-test-nonexistent")
         .env("HOME", &t.0)
         .env("XDG_CONFIG_HOME", t.0.join("xdg"))
         .env("XDG_DATA_HOME", t.0.join("data"))
