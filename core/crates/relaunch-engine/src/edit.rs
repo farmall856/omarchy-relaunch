@@ -37,7 +37,6 @@ fn with_entry(base: &Base, entry: Entry) -> Proposal {
     }
 }
 
-
 /// The window `import` pins.
 #[derive(Clone, Copy, Debug)]
 pub enum Target<'a> {

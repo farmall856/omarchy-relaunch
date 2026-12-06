@@ -66,7 +66,11 @@ pub fn display_word(word: &str) -> String {
 }
 
 fn display_argv(argv: &[String]) -> String {
-    let words = argv.iter().map(|w| display_word(w)).collect::<Vec<_>>().join(" ");
+    let words = argv
+        .iter()
+        .map(|w| display_word(w))
+        .collect::<Vec<_>>()
+        .join(" ");
     match words.find('=') {
         Some(at) if is_bash_assignment(&words) => format!("{}\\{}", &words[..at], &words[at..]),
         _ => words,
@@ -112,7 +116,13 @@ mod tests {
     #[test]
     fn plain_commands_read_as_typed() {
         let exec = canonical_exec_string(&["firefox".into(), "--new-window".into()]);
-        assert_eq!(command_text(&exec), CommandText { text: "firefox --new-window".into(), editable: true });
+        assert_eq!(
+            command_text(&exec),
+            CommandText {
+                text: "firefox --new-window".into(),
+                editable: true
+            }
+        );
         let shell = canonical_exec_string(&[SHELL.into(), "-c".into(), "a | b".into()]);
         assert_eq!(command_text(&shell).text, "a | b");
     }

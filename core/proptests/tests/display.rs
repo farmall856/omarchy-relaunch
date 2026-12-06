@@ -30,7 +30,10 @@ fn config(exec: &str, cwd: Option<String>) -> SignedConfig {
             exec: exec.into(),
             exec_source: ExecSource::OverridesTable,
             provenance: Provenance::None,
-            launcher: Launcher { path: "/l".into(), sha256: "ab".repeat(32) },
+            launcher: Launcher {
+                path: "/l".into(),
+                sha256: "ab".repeat(32),
+            },
             cwd,
             enabled: true,
         }],
@@ -69,8 +72,11 @@ fn bash_words(text: &str) -> Vec<String> {
 fn argv_or_typed() -> impl Strategy<Value = Vec<String>> {
     prop_oneof![
         prop::collection::vec(argv_word(12), 1..5),
-        hostile_string(20)
-            .prop_map(|t| vec![SHELL.to_string(), "-c".to_string(), t.replace('\0', "")]),
+        hostile_string(20).prop_map(|t| vec![
+            SHELL.to_string(),
+            "-c".to_string(),
+            t.replace('\0', "")
+        ]),
     ]
 }
 

@@ -30,7 +30,9 @@ use zbus::names::BusName;
 // here BEFORE any parse.
 use relaunch_core::{MAX_CLASS_LEN, MAX_REDUCE_OPS, MAX_REQUEST_BYTES};
 use relaunchd::confirm::RootConfirm;
-use relaunchd::engine::{AuthAction, AuthRequest, Authenticator, Engine, EngineError, Proposal, ReduceOp};
+use relaunchd::engine::{
+    AuthAction, AuthRequest, Authenticator, Engine, EngineError, Proposal, ReduceOp,
+};
 use relaunchd::polkit;
 use relaunchd::store::Store;
 use relaunchd::txn::Clock;

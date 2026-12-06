@@ -152,7 +152,7 @@ fn yes_signs_exactly_the_document_root_displayed() {
 
 #[test]
 fn a_yes_for_any_other_document_is_refused_and_nothing_is_signed() {
-    let (_d, eng, root) = setup("other");
+    let (d, eng, root) = setup("other");
     let auth = authorize_in_background(&eng, ":1.1", "firefox");
     let shown = fetch(&root);
     let mut other = shown.proposal.clone();
@@ -164,7 +164,7 @@ fn a_yes_for_any_other_document_is_refused_and_nothing_is_signed() {
     // Still waiting: answer No, and nothing is signed.
     root.decide(UID, &[0; 32], false).unwrap();
     assert!(matches!(auth.join().unwrap(), Err(EngineError::AuthDenied)));
-    assert!(Store::new(_d.0.clone()).current(UID).unwrap().is_none());
+    assert!(Store::new(d.0.clone()).current(UID).unwrap().is_none());
 }
 
 #[test]
@@ -172,7 +172,8 @@ fn no_signs_nothing() {
     let (d, eng, root) = setup("no");
     let auth = authorize_in_background(&eng, ":1.1", "firefox");
     let shown = fetch(&root);
-    root.decide(UID, &digest_of(&shown.proposal), false).unwrap();
+    root.decide(UID, &digest_of(&shown.proposal), false)
+        .unwrap();
     assert!(matches!(auth.join().unwrap(), Err(EngineError::AuthDenied)));
     assert!(Store::new(d.0.clone()).current(UID).unwrap().is_none());
 }

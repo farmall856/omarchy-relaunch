@@ -27,7 +27,12 @@ impl RootDesk {
     /// No terminal.
     pub fn new(uid: u32, session: Session, handle: tokio::runtime::Handle) -> Result<Self, String> {
         let tty = std::fs::File::open("/dev/tty").map_err(|e| format!("no terminal: {e}"))?;
-        Ok(RootDesk { uid, session, handle, tty: BufReader::new(tty) })
+        Ok(RootDesk {
+            uid,
+            session,
+            handle,
+            tty: BufReader::new(tty),
+        })
     }
 
     fn line(&mut self) -> String {
@@ -69,7 +74,10 @@ impl Desk for RootDesk {
 
     fn ask(&mut self) -> bool {
         let mut out = std::io::stdout();
-        let _ = write!(out, "\nConfirm changes? Type yes to sign this list, anything else to refuse: ");
+        let _ = write!(
+            out,
+            "\nConfirm changes? Type yes to sign this list, anything else to refuse: "
+        );
         let _ = out.flush();
         self.line().trim().eq_ignore_ascii_case("yes")
     }

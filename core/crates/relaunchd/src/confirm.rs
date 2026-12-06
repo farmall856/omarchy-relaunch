@@ -64,7 +64,12 @@ impl RootConfirm {
     /// No review document, a change already waiting for this uid, the
     /// deadline, or a cancellation.
     pub fn wait(&self, req: &AuthRequest<'_>) -> Result<bool, String> {
-        let Some(Review { proposal, base, digest }) = req.review.as_ref() else {
+        let Some(Review {
+            proposal,
+            base,
+            digest,
+        }) = req.review.as_ref()
+        else {
             return Err("nothing to review".into());
         };
         let until = Instant::now() + req.deadline;
