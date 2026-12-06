@@ -258,6 +258,7 @@ fn a_pins_command_text_reads_back_to_its_exec() {
     use relaunch_engine::edit::exec_text;
     for exec in [
         "proton-mail",
+        "/usr/bin/bash -c proton-mail",
         "/opt/My\\ App/run --x",
         "foot --app-id=herdr -e herdr",
         "/usr/bin/bash -c proton-mail\\ |\\ tee\\ log",
@@ -275,7 +276,12 @@ fn a_pins_command_text_reads_back_to_its_exec() {
         let p = committed_proposal(&w, &stdout_json(&out));
         assert_eq!(entry(&p, "Off", 6).exec, exec, "{exec:?} shown as {text:?}");
     }
-    assert_eq!(exec_text("/usr/bin/bash -c proton-mail"), "proton-mail");
+    // Shown as just `proton-mail` it would save back as the program itself,
+    // a different signed command; so the shell stays in the text.
+    assert_eq!(
+        exec_text("/usr/bin/bash -c proton-mail"),
+        "/usr/bin/bash -c proton-mail"
+    );
     assert_eq!(exec_text("foo -c bar"), "foo -c bar");
     assert_eq!(exec_text("/usr/bin/bash -x bar"), "/usr/bin/bash -x bar");
     assert_eq!(exec_text("/opt/My\\ App/run --x"), "/opt/My\\ App/run --x");
