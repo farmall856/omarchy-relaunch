@@ -4,8 +4,8 @@
 # each. `commit` is the tagged commit the package is built from. `file`, `size`
 # and `sha256` name the x86_64 release package, or are all empty when there is
 # none yet: then the boot tools are built from source on every architecture.
-version=2.0.6-1
-commit=57db778264beb172d0247a9df9339fd4cf671ad2
-file=omarchy-relaunch-2.0.6-1-x86_64.pkg.tar.zst
-size=3698749
-sha256=40b7e484847cce257e0739405c6751c6651f7c748078d83556b430dd61ffdcbd
+version=2.1.0-1
+commit=a894f78d7ad13f3d9020fb00a021cf4a71275f3c
+file=
+size=
+sha256=
