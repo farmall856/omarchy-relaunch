@@ -43,8 +43,12 @@ pub enum Key {
     Detail,
 }
 
-/// The keys in bytes read from a raw terminal. A lone Esc is Cancel; an
-/// unknown sequence is ignored.
+/// The keys in bytes read from a raw terminal. A lone Esc is Cancel. Every
+/// escape sequence is read to its end (CSI and SS3 to their final byte; OSC,
+/// DCS, APC, PM and SOS to BEL or ST) and only the plain arrows, Shift-Tab and
+/// Page Up/Down mean anything, so no byte of a longer sequence (a modified
+/// arrow, a function key, a mouse report, a terminal's reply) is read as a key.
+/// Esc and another key (Alt and that key) is ignored.
 #[must_use]
 pub fn keys(bytes: &[u8]) -> Vec<Key> {
     let mut out = Vec::new();
@@ -63,31 +67,64 @@ pub fn keys(bytes: &[u8]) -> Vec<Key> {
             b' ' => Some(Key::PageDown),
             b'q' | 3 => Some(Key::Cancel),
             b'd' => Some(Key::Detail),
-            0x1b => match (bytes.get(i), bytes.get(i + 1)) {
-                (Some(b'[' | b'O'), Some(&c)) => {
-                    i += 2;
-                    match c {
-                        b'A' => Some(Key::Up),
-                        b'B' => Some(Key::Down),
-                        b'C' => Some(Key::Right),
-                        b'D' => Some(Key::Left),
-                        b'Z' => Some(Key::Toggle),
-                        // The `~` that ends these is ignored like any byte.
-                        b'5' | b'6' => Some(if c == b'5' {
-                            Key::PageUp
-                        } else {
-                            Key::PageDown
-                        }),
-                        _ => None,
-                    }
-                }
-                _ => Some(Key::Cancel),
-            },
+            0x1b => {
+                let (key, used) = escape_sequence(bytes.get(i..).unwrap_or_default());
+                i += used;
+                key
+            }
             _ => None,
         };
         out.extend(key);
     }
     out
+}
+
+/// The key of the escape sequence whose bytes after Esc are `rest`, and how
+/// many of them it takes.
+fn escape_sequence(rest: &[u8]) -> (Option<Key>, usize) {
+    let Some(&kind) = rest.first() else {
+        return (Some(Key::Cancel), 0);
+    };
+    match kind {
+        b'[' | b'O' => {
+            let params = rest
+                .iter()
+                .skip(1)
+                .take_while(|c| (0x20..=0x3f).contains(*c))
+                .count();
+            let fin = rest
+                .get(1 + params)
+                .copied()
+                .filter(|c| (0x40..=0x7e).contains(c));
+            let used = 1 + params + usize::from(fin.is_some());
+            let key = match (rest.get(1..=params).unwrap_or_default(), fin) {
+                (b"", Some(b'A')) => Some(Key::Up),
+                (b"", Some(b'B')) => Some(Key::Down),
+                (b"", Some(b'C')) => Some(Key::Right),
+                (b"", Some(b'D')) => Some(Key::Left),
+                (b"", Some(b'Z')) => Some(Key::Toggle),
+                (b"5", Some(b'~')) if kind == b'[' => Some(Key::PageUp),
+                (b"6", Some(b'~')) if kind == b'[' => Some(Key::PageDown),
+                _ => None,
+            };
+            (key, used)
+        }
+        b']' | b'P' | b'_' | b'^' | b'X' => {
+            let mut used = 1;
+            while let Some(&c) = rest.get(used) {
+                used += 1;
+                if c == 7 {
+                    break;
+                }
+                if c == 0x1b && rest.get(used) == Some(&b'\\') {
+                    used += 1;
+                    break;
+                }
+            }
+            (None, used)
+        }
+        _ => (None, 1),
+    }
 }
 
 /// The time left as `m:ss`, rounded up, so it reads 0:00 only at the end.
@@ -113,6 +150,8 @@ pub enum Input {
     Idle,
     /// The terminal is gone.
     Closed,
+    /// The terminal is now this many columns and rows.
+    Resize(usize, usize),
 }
 
 /// Run the screen until an answer. Each round reads the time left from
@@ -138,6 +177,7 @@ pub fn run(
                 }
             }
             Input::Idle => {}
+            Input::Resize(width, height) => screen.resize(width, height),
             Input::Closed => return Answer::No,
         }
     }
@@ -216,25 +256,60 @@ pub struct Views {
     pub detail: Vec<Line>,
 }
 
-/// `lines` cut to `width` columns; continuation rows are indented by each
-/// line's hang (at most half the width).
+/// Terminal cells `c` may take: one for ASCII, and two for anything else,
+/// which is the most any character takes. Overcounting only wraps sooner;
+/// undercounting would push text past the edge, where it is not seen.
+#[must_use]
+pub fn cells(c: char) -> usize {
+    if c.is_ascii() {
+        1
+    } else {
+        2
+    }
+}
+
+/// How many of `chars` fit in `width` cells; always at least one.
+fn fitting(chars: &[char], width: usize) -> usize {
+    let mut used = 0;
+    let mut n = 0;
+    for &c in chars {
+        used += cells(c);
+        if used > width && n > 0 {
+            break;
+        }
+        n += 1;
+    }
+    n
+}
+
+/// `lines` cut to rows of at most `width` cells (see [`cells`]);
+/// continuation rows are indented by each line's hang (at most half the
+/// width).
 #[must_use]
 pub fn wrap(lines: &[Line], width: usize) -> Vec<(Style, String)> {
     let mut rows = Vec::new();
     for l in lines {
         let chars: Vec<char> = l.text.chars().collect();
         let hang = l.hang.min(width / 2);
-        let (first, rest) = chars.split_at(chars.len().min(width));
+        let (first, mut rest) = chars.split_at(fitting(&chars, width));
         rows.push((l.style, first.iter().collect()));
-        for c in rest.chunks(width - hang) {
-            rows.push((l.style, " ".repeat(hang) + &c.iter().collect::<String>()));
+        while !rest.is_empty() {
+            let (row, more) = rest.split_at(fitting(rest, width - hang));
+            rows.push((l.style, " ".repeat(hang) + &row.iter().collect::<String>()));
+            rest = more;
         }
     }
     rows
 }
 
+/// `s` cut to `width` characters (the footer is ASCII).
+fn fit(s: &str, width: usize) -> String {
+    s.chars().take(width).collect()
+}
+
 /// The screen's state.
 pub struct Screen {
+    views: Views,
     normal: Vec<(Style, String)>,
     detail: Vec<(Style, String)>,
     full: bool,
@@ -248,6 +323,10 @@ pub struct Screen {
 /// the countdown, and the choice.
 const FOOTER: usize = 4;
 
+/// Narrowest layout: a row always has room for a two-cell character after
+/// its hang.
+const MIN_WIDTH: usize = 4;
+
 /// The keys, on the screen; `d` first, so a narrow terminal still shows it.
 pub const HELP: &str = "d shows everything signed  y/n answer  Tab select  Enter submit  PgUp/PgDn";
 
@@ -256,16 +335,29 @@ impl Screen {
     /// No selected.
     #[must_use]
     pub fn new(views: &Views, width: usize, height: usize) -> Self {
-        let width = width.max(40);
-        Screen {
-            normal: wrap(&views.normal, width),
-            detail: wrap(&views.detail, width),
+        let mut s = Screen {
+            views: views.clone(),
+            normal: Vec::new(),
+            detail: Vec::new(),
             full: false,
-            width,
-            body: height.saturating_sub(FOOTER).max(1),
+            width: 0,
+            body: 0,
             top: 0,
             yes: false,
-        }
+        };
+        s.resize(width, height);
+        s
+    }
+
+    /// Lay the views out again for a terminal `width` x `height`, keeping
+    /// the view, the choice and, as far as it still goes, the scroll.
+    pub fn resize(&mut self, width: usize, height: usize) {
+        let width = width.max(MIN_WIDTH);
+        self.normal = wrap(&self.views.normal, width);
+        self.detail = wrap(&self.views.detail, width);
+        self.width = width;
+        self.body = height.saturating_sub(FOOTER).max(1);
+        self.top = self.top.min(self.last_top());
     }
 
     fn rows(&self) -> &[(Style, String)] {
@@ -321,17 +413,22 @@ impl Screen {
         } else {
             "summary"
         };
-        out.push(format!(
-            "-- lines {}-{} of {} ({view} view) --",
-            self.top + 1,
-            end,
-            rows.len()
+        out.push(fit(
+            &format!(
+                "-- lines {}-{} of {} ({view} view) --",
+                self.top + 1,
+                end,
+                rows.len()
+            ),
+            self.width,
         ));
-        let help: String = HELP.chars().take(self.width).collect();
-        out.push(format!("\x1b[2m{help}\x1b[0m"));
-        out.push(format!(
-            "Confirm changes?  Time left: {}  (then nothing is signed)",
-            clock(left)
+        out.push(format!("\x1b[2m{}\x1b[0m", fit(HELP, self.width)));
+        out.push(fit(
+            &format!(
+                "Confirm changes?  Time left: {}  (then nothing is signed)",
+                clock(left)
+            ),
+            self.width,
         ));
         let button = |label: &str, on: bool| {
             if on {
@@ -411,9 +508,38 @@ mod tests {
             [Up, Down, Right, Left, Up, Toggle]
         );
         assert_eq!(keys(b"\x1b[5~\x1b[6~\r"), [PageUp, PageDown, Enter]);
-        assert_eq!(keys(b"\x1b[5\x1b[6"), [PageUp, PageDown]);
         assert_eq!(keys(b"\x1b[Xj"), [Down]);
         assert_eq!(keys(b"\n\t"), [Enter, Toggle]);
+    }
+
+    #[test]
+    fn no_byte_of_a_longer_sequence_is_read_as_a_key() {
+        use Key::{Cancel, Down, Yes};
+        // Modified arrows, function keys, a mouse report, a terminal's reply
+        // to a colour query (OSC, ended by BEL or ST), a cut-off sequence.
+        for seq in [
+            &b"\x1b[1;5A"[..],
+            b"\x1b[1;2C",
+            b"\x1bOP",
+            b"\x1b[15~",
+            b"\x1b[<0;10;5M",
+            b"\x1b[200~",
+            b"\x1b]11;rgb:ffff/0000/0000\x07",
+            b"\x1b]11;rgb:ffff/0000/0000\x1b\\",
+            b"\x1bP1$r0m\x1b\\",
+        ] {
+            assert_eq!(keys(seq), [], "{seq:?}");
+            let mut then = seq.to_vec();
+            then.extend(b"j");
+            assert_eq!(keys(&then), [Down], "{seq:?}");
+        }
+        // A sequence cut off at the end of a read means nothing.
+        assert_eq!(keys(b"\x1b[5"), []);
+        assert_eq!(keys(b"\x1b[1;"), []);
+        // Alt and a key is not that key; a lone Esc is Cancel.
+        assert_eq!(keys(b"\x1by"), []);
+        assert_eq!(keys(b"\x1b"), [Cancel]);
+        assert_eq!(keys(b"y\x1b"), [Yes, Cancel]);
     }
 
     #[test]
@@ -599,6 +725,97 @@ mod tests {
             .cloned()
             .collect();
         assert_eq!(joined, long);
+    }
+
+    /// The cells a drawn row takes, its colour codes left out.
+    fn width_of(row: &str) -> usize {
+        let mut n = 0;
+        let mut in_sgr = false;
+        for c in row.chars() {
+            match (in_sgr, c) {
+                (false, '\x1b') => in_sgr = true,
+                (true, 'm') => in_sgr = false,
+                (true, _) => {}
+                (false, c) => n += cells(c),
+            }
+        }
+        n
+    }
+
+    #[test]
+    fn wide_characters_never_take_a_row_past_the_edge() {
+        // An app whose name and command are full-width characters, before
+        // an app that must stay reachable.
+        let wide = "\u{ff21}".repeat(150);
+        let v = Views {
+            normal: vec![
+                Line::new(Style::New, "+ NEW evil".into()),
+                Line::hanging(Style::Plain, 16, format!("    command     {wide}")),
+                Line::new(Style::Plain, "last".into()),
+            ],
+            detail: vec![Line::new(Style::Plain, wide.clone())],
+        };
+        for (cols, height) in [(80, 24), (30, 10), (4, 6), (7, 6)] {
+            let mut s = Screen::new(&v, cols, height);
+            for _ in 0..2 {
+                for k in [
+                    Key::Down,
+                    Key::Down,
+                    Key::PageDown,
+                    Key::PageDown,
+                    Key::Detail,
+                ] {
+                    let f = s.frame(Duration::from_secs(9));
+                    assert_eq!(f.len(), height.max(FOOTER + 1));
+                    let edge = cols.max(MIN_WIDTH);
+                    for (i, r) in f.iter().enumerate().take(f.len() - 1) {
+                        assert!(width_of(r) <= edge, "{cols}x{height} row {i}: {r}");
+                    }
+                    s.key(k);
+                }
+            }
+        }
+        // Nothing is lost: the rows hold every character, in order.
+        let rows = wrap(&v.normal[1..2], 80);
+        let joined: String = rows.iter().map(|(_, r)| r.trim_start()).collect();
+        assert_eq!(joined, format!("command     {wide}"));
+        assert_eq!(width_of(&rows[0].1), 80);
+        assert!(rows
+            .iter()
+            .skip(1)
+            .all(|(_, r)| r.starts_with(&" ".repeat(16))));
+    }
+
+    #[test]
+    fn a_resize_lays_the_list_out_again_and_keeps_the_answer_open() {
+        let v = lines(30);
+        let mut s = Screen::new(&v, 80, 24);
+        let mut inputs = vec![
+            Input::Resize(20, 10),
+            Input::Bytes(b"\x1b[6~".to_vec()),
+            Input::Resize(80, 40),
+        ]
+        .into_iter();
+        let mut frames = Vec::new();
+        let a = run(
+            &mut s,
+            || Some(Duration::from_secs(9)),
+            || inputs.next().unwrap_or(Input::Closed),
+            |f| frames.push(f.to_vec()),
+        );
+        assert_eq!(a, Answer::No);
+        let heights: Vec<usize> = frames.iter().map(Vec::len).collect();
+        assert_eq!(heights, [24, 10, 10, 40]);
+        assert!(
+            frames[1].iter().all(|r| width_of(r) <= 20),
+            "{:?}",
+            frames[1]
+        );
+        assert!(frames[2][0].contains("line 7"), "{:?}", frames[2]);
+        assert!(
+            frames[3][0].contains("line 1"),
+            "scrolled back within the list"
+        );
     }
 
     #[test]

@@ -194,24 +194,7 @@ fn prompt(code: &str, opens: &[App<'_>], stops: usize, delays_changed: bool) -> 
 /// visible `\xNN` / `\u{...}` escapes.
 #[must_use]
 pub fn escape(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        let cp = c as u32;
-        match c {
-            '\\' => out.push_str("\\\\"),
-            // A quote is escaped so it cannot close a quoted field early; this is
-            // what makes a quoted value's bytes unambiguous (reviewer H2).
-            '"' => out.push_str("\\x22"),
-            ' '..='~' => out.push(c),
-            _ if cp < 0x100 => {
-                let _ = write!(out, "\\x{cp:02x}");
-            }
-            _ => {
-                let _ = write!(out, "\\u{{{cp:04x}}}");
-            }
-        }
-    }
-    out
+    relaunch_core::ascii_escape(s)
 }
 
 /// A string field, always quoted and escaped, so two different values can never

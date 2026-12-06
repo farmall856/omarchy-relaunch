@@ -21,6 +21,7 @@
 mod canonical;
 mod crypto;
 mod errors;
+mod escape;
 mod model;
 
 pub use canonical::{canonical_bytes, DOMAIN};
@@ -29,6 +30,7 @@ pub use crypto::{
     PUBLIC_KEY_LEN, SEED_LEN, SIGNATURE_LEN,
 };
 pub use errors::{bounded_message, json_error, MAX_PUBLIC_ERROR};
+pub use escape::ascii_escape;
 pub use model::{
     is_launcher_id, ConfigFile, Entry, ExecSource, Launcher, Proposal, Provenance, SignedConfig,
     ValidationError, FILE_FORMAT_VERSION, LAUNCHERS_DIR_SUFFIX, LAUNCHER_ID_HEX,

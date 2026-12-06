@@ -110,3 +110,29 @@ fn the_service_runs_with_umask_0022() {
         "relaunchd.service needs UMask=0022"
     );
 }
+
+const BUS: &str = include_str!("../../../../packaging/dbus/io.github.laytonf.Relaunch1.conf");
+
+#[test]
+fn only_root_may_call_the_review_methods_on_the_bus() {
+    // The bus applies the default policy, then the user's; the later match
+    // wins, so root's allows override the default's denies.
+    let (default, root) = BUS.split_once(r#"<policy user="root">"#).unwrap();
+    let default = default
+        .split_once(r#"<policy context="default">"#)
+        .unwrap()
+        .1;
+    for member in ["PendingReview", "Decide"] {
+        let rule = |verb: &str| {
+            format!(
+                "<{verb} send_destination=\"io.github.laytonf.Relaunch1\"\n          send_interface=\"io.github.laytonf.Relaunch1\" send_member=\"{member}\"/>"
+            )
+        };
+        assert!(default.contains(&rule("deny")), "{member}");
+        assert!(
+            root.contains(&rule("allow").replace("\n          ", "\n           ")),
+            "{member}"
+        );
+    }
+    assert!(root.contains(r#"<allow own="io.github.laytonf.Relaunch1"/>"#));
+}

@@ -5,8 +5,9 @@
 //! document with that digest, so root signs only what the user saw.
 
 use crate::screen::{Answer, Line, Style, Views};
+use relaunch_core::ascii_escape;
 use relaunch_core::{canonical_bytes, Entry, SignedConfig};
-use relaunch_shell::display::{command_text, folder_text};
+use relaunch_shell::display::{command_text, folder_text, is_hidden};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -60,10 +61,7 @@ pub fn parse(proposal: &[u8], base: &[u8], sent_digest: &[u8]) -> Result<Shown, 
 pub fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
-        let hidden = c.is_control()
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
-            || c == '\\';
-        if hidden {
+        if is_hidden(c) || c == '\\' {
             let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
         } else {
             out.push(c);
@@ -117,6 +115,9 @@ struct Field {
     label: &'static str,
     summary: bool,
     text: fn(&Entry, bool) -> String,
+    /// The signed value itself, when the text could show two values alike:
+    /// changed is judged on this, not on the text.
+    raw: Option<fn(&Entry) -> String>,
 }
 
 const FIELDS: &[Field] = &[
@@ -124,41 +125,55 @@ const FIELDS: &[Field] = &[
         label: "name",
         summary: false,
         text: |e, _| name(e),
+        raw: None,
     },
     Field {
         label: "workspace",
         summary: false,
         text: |e, _| e.workspace.to_string(),
+        raw: None,
     },
     Field {
         label: "layout",
         summary: false,
         text: |e, _| layout(e.float).into(),
+        raw: None,
     },
     Field {
         label: "at login",
         summary: false,
         text: |e, _| at_login(e.enabled).into(),
+        raw: None,
     },
     Field {
         label: "command",
         summary: true,
         text: |e, _| command_text(&e.exec).text,
+        raw: Some(|e| e.exec.clone()),
+    },
+    Field {
+        label: "signed as",
+        summary: false,
+        text: |e, _| format!("\"{}\"", ascii_escape(&e.exec)),
+        raw: None,
     },
     Field {
         label: "folder",
         summary: true,
         text: |e, _| folder_text(e.cwd.as_deref()),
+        raw: Some(|e| format!("{:?}", e.cwd)),
     },
     Field {
         label: "window",
         summary: false,
         text: |e, _| escape(&e.window_class),
+        raw: None,
     },
     Field {
         label: "launcher",
         summary: true,
         text: |e, _| escape(&e.launcher.path),
+        raw: None,
     },
     Field {
         label: "sha256",
@@ -170,21 +185,25 @@ const FIELDS: &[Field] = &[
                 short(&e.launcher.sha256)
             }
         },
+        raw: None,
     },
     Field {
         label: "id",
         summary: false,
         text: |e, _| escape(&e.class),
+        raw: None,
     },
     Field {
         label: "source",
         summary: false,
         text: |e, _| format!("{:?}", e.exec_source),
+        raw: None,
     },
     Field {
         label: "provenance",
         summary: false,
         text: |e, _| format!("{:?}", e.provenance),
+        raw: None,
     },
 ];
 
@@ -228,8 +247,13 @@ fn block(
     out.push(header(style, mark, e));
     for f in FIELDS {
         let now = (f.text)(e, full);
-        // Changed is judged on the full values, whatever the view shows.
-        match old.filter(|o| (f.text)(o, true) != (f.text)(e, true)) {
+        // Changed is judged on the signed values (or, for a field shown
+        // exactly, the full text), whatever the view shows.
+        let differs = |o: &Entry| match f.raw {
+            Some(raw) => raw(o) != raw(e),
+            None => (f.text)(o, true) != (f.text)(e, true),
+        };
+        match old.filter(|o| differs(o)) {
             Some(o) => {
                 out.push(change_line(f.label, "was", &(f.text)(o, full)));
                 out.push(change_line("", "now", &now));
@@ -652,6 +676,65 @@ mod tests {
         proposal.entries[changed_at].exec = "app-new --flag".into();
         proposal.entries[changed_at].workspace = 7;
         Shown { proposal, base }
+    }
+
+    #[test]
+    fn a_command_that_reads_alike_is_still_shown_changed_with_what_is_signed() {
+        // A builtin run by bash and the same words run directly read the same.
+        let wrapped = "/usr/bin/bash -c source\\ /tmp/x";
+        assert_eq!(
+            command_text(wrapped).text,
+            command_text("source /tmp/x").text
+        );
+        let shown = Shown {
+            proposal: cfg(wrapped),
+            base: cfg("source /tmp/x"),
+        };
+        for full in [false, true] {
+            let t: Vec<String> = render(&shown, full).into_iter().map(|l| l.text).collect();
+            let at = |needle: &str| t.iter().position(|l| l.starts_with(needle));
+            let was = at("    signed as   was  ").unwrap_or_else(|| panic!("{t:#?}"));
+            assert_eq!(t[was], "    signed as   was  \"source /tmp/x\"");
+            assert_eq!(
+                t[was + 1],
+                "                now  \"/usr/bin/bash -c source\\\\ /tmp/x\""
+            );
+            assert!(at("    command     was  source /tmp/x").is_some(), "{t:#?}");
+        }
+    }
+
+    #[test]
+    fn the_full_view_shows_each_command_as_signed_the_way_the_panel_details_do() {
+        let exec = "app \"q\" \u{e9}";
+        let shown = Shown {
+            proposal: cfg(exec),
+            base: cfg(exec),
+        };
+        let row = format!("    signed as   \"{}\"", relaunch_core::ascii_escape(exec));
+        assert!(render(&shown, true).iter().any(|l| l.text == row));
+        assert!(!render(&shown, false)
+            .iter()
+            .any(|l| l.text.contains("signed as")));
+    }
+
+    #[test]
+    fn every_character_the_command_formatter_hides_is_escaped_in_other_fields() {
+        for c in [
+            '\u{3164}',
+            '\u{115f}',
+            '\u{fe0f}',
+            '\u{e0041}',
+            '\u{ad}',
+            '\u{1b}',
+        ] {
+            assert!(is_hidden(c));
+            assert_eq!(
+                escape(&format!("a{c}b")),
+                format!("a\\u{{{:x}}}b", u32::from(c))
+            );
+        }
+        assert_eq!(escape("a\\b"), "a\\u{5c}b");
+        assert_eq!(escape("Fire\u{e9}fox"), "Fire\u{e9}fox");
     }
 
     #[test]

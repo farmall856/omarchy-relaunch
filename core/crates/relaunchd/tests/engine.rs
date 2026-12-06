@@ -61,6 +61,8 @@ struct TestAuth {
     actions: Arc<Mutex<Vec<AuthAction>>>,
     calls: Arc<Mutex<Vec<String>>>,
     on_challenge: Option<Box<dyn Fn() + Send + Sync>>,
+    /// The deadline each check was given, in order.
+    deadlines: Arc<Mutex<Vec<std::time::Duration>>>,
 }
 impl TestAuth {
     fn allow() -> Self {
@@ -70,6 +72,7 @@ impl TestAuth {
             actions: Arc::default(),
             calls: Arc::new(Mutex::new(vec![])),
             on_challenge: None,
+            deadlines: Arc::default(),
         }
     }
     fn deny() -> Self {
@@ -79,6 +82,7 @@ impl TestAuth {
             actions: Arc::default(),
             calls: Arc::new(Mutex::new(vec![])),
             on_challenge: None,
+            deadlines: Arc::default(),
         }
     }
 }
@@ -86,6 +90,7 @@ impl Authenticator for TestAuth {
     fn authorize(&self, req: relaunchd::AuthRequest<'_>) -> Result<bool, String> {
         self.calls.lock().unwrap().push(req.message.to_string());
         self.actions.lock().unwrap().push(req.action);
+        self.deadlines.lock().unwrap().push(req.deadline);
         if let Some(cb) = &self.on_challenge {
             cb();
         }
@@ -265,6 +270,70 @@ fn expired_lease_frees_slot_and_cannot_authorize() {
 }
 
 #[test]
+fn the_check_never_gets_more_time_than_the_lease_has() {
+    // Prepare and Authorize in the same whole second: the lease may already
+    // be up to a second old, so the check gets 179 s of 180, not 180.
+    let dir = TmpDir::new("lease-left");
+    let now = Arc::new(AtomicU64::new(1000));
+    let auth = TestAuth::allow();
+    let deadlines = auth.deadlines.clone();
+    let eng = Engine::new(Store::new(dir.0.clone()), FixedClock(now.clone()), auth).with_ttl(180);
+    let p = eng
+        .prepare(UID, USER, ":1.1", None, proposal(vec![entry("a", 1)]))
+        .unwrap();
+    now.store(1010, Ordering::SeqCst);
+    eng.authorize(UID, ":1.1", &p.txid.unwrap()).unwrap();
+    assert_eq!(
+        *deadlines.lock().unwrap(),
+        [std::time::Duration::from_secs(169)]
+    );
+}
+
+#[test]
+fn a_prepare_that_drops_an_expired_authorize_cancels_its_check() {
+    let dir = TmpDir::new("expired-check");
+    let now = Arc::new(AtomicU64::new(1000));
+    let trigger: Trigger = Arc::default();
+    let fire = trigger.clone();
+    let auth = TestAuth {
+        on_challenge: Some(Box::new(move || {
+            if let Some(cb) = fire.lock().unwrap().take() {
+                cb();
+            }
+        })),
+        ..TestAuth::allow()
+    };
+    let cancelled: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+    let seen = cancelled.clone();
+    let eng = Arc::new(
+        Engine::new(Store::new(dir.0.clone()), FixedClock(now.clone()), auth)
+            .with_ttl(180)
+            .with_invalidate_hook(Arc::new(move |_uid, id| seen.lock().unwrap().push(id))),
+    );
+    let p = eng
+        .prepare(UID, USER, ":1.1", None, proposal(vec![entry("a", 1)]))
+        .unwrap();
+    let inner = eng.clone();
+    let clock = now.clone();
+    let during: Arc<Mutex<Vec<Option<String>>>> = Arc::default();
+    let saw = during.clone();
+    let log = cancelled.clone();
+    *trigger.lock().unwrap() = Some(Box::new(move || {
+        // The check is still open when its lease runs out and a new change
+        // is prepared: the old check must be cancelled then, not left waiting.
+        clock.store(1000 + 181, Ordering::SeqCst);
+        inner
+            .prepare(UID, USER, ":1.2", None, proposal(vec![entry("b", 1)]))
+            .unwrap();
+        saw.lock()
+            .unwrap()
+            .extend(log.lock().unwrap().iter().cloned());
+    }));
+    let _ = eng.authorize(UID, ":1.1", &p.txid.unwrap());
+    assert!(matches!(&during.lock().unwrap()[..], [Some(_)]));
+}
+
+#[test]
 fn auth_denied_clears_pending() {
     let dir = TmpDir::new("deny");
     let clock = FixedClock(Arc::new(AtomicU64::new(0)));
@@ -387,6 +456,7 @@ fn concurrent_reduce_during_challenge_makes_commit_stale() {
         purge_result: None,
         actions: Arc::default(),
         calls: Arc::new(Mutex::new(vec![])),
+        deadlines: Arc::default(),
         on_challenge: Some(Box::new(move || {
             eng2_cb
                 .reduce(UID, USER, ":1.1", &base_for_cb, &[ReduceOp::Drop(pin("b"))])
@@ -731,6 +801,7 @@ fn the_message_and_the_review_show_one_check_code_and_only_the_program() {
         purge_result: None,
         actions: Arc::default(),
         calls: calls.clone(),
+        deadlines: Arc::default(),
         on_challenge: None,
     };
     let eng = Engine::new(Store::new(dir.0.clone()), clock, auth);
@@ -778,6 +849,7 @@ fn the_code_in_the_dialog_is_the_hash_of_the_document_signed() {
         purge_result: None,
         actions: Arc::default(),
         calls: calls.clone(),
+        deadlines: Arc::default(),
         on_challenge: None,
     };
     let eng = Engine::new(Store::new(dir.0.clone()), clock, auth);
@@ -991,6 +1063,7 @@ fn post_dispatch_invalidation_carries_the_check_id() {
         purge_result: None,
         actions: Arc::default(),
         calls: Arc::new(Mutex::new(vec![])),
+        deadlines: Arc::default(),
         on_challenge: Some(Box::new(move || {
             if let Some(f) = t2.lock().unwrap().as_ref() {
                 f();

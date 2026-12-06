@@ -633,6 +633,7 @@ name = "relaunchctl"
 version = "0.1.0"
 dependencies = [
  "hex",
+ "nix",
  "relaunch-core",
  "relaunch-shell",
  "relaunch-sys",

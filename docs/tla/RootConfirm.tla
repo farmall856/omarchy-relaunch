@@ -7,6 +7,12 @@
    (disconnect, expiry) and another take its place while a window still shows
    the old one. Digests are modelled as the documents themselves.
 
+   Assumed, not modelled: Show puts the whole document in front of the
+   person, and a Yes comes from the person after Show. The program makes
+   them hold as far as it can (docs/design/signing.md, "Root review of a
+   change"); a process that owns the user's terminal breaks both and is
+   outside the boundary.
+
    Bug: a CONSTANT that switches on one known bug, for the mutation runs.
      "refetch"       - the program confirms a document fetched again after the
                        one it showed

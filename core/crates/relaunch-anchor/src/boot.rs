@@ -202,6 +202,7 @@ pub fn run(
             host.sleep(pre);
         }
         let batch = start_round(
+            &order,
             groups.iter().filter_map(|g| g.get(round)),
             &mut launches,
             &mut known,
@@ -280,6 +281,7 @@ fn windows_before(
 /// when there is one (see [`reusable`]) and launched otherwise. Returns the
 /// launches that started and are waiting for their window.
 fn start_round<'a>(
+    signed: &[&Entry],
     entries: impl Iterator<Item = &'a &'a Entry>,
     launches: &mut Vec<Launch>,
     known: &mut BTreeSet<String>,
@@ -287,7 +289,7 @@ fn start_round<'a>(
 ) -> Vec<usize> {
     let mut batch = Vec::new();
     for entry in entries {
-        if let Some(w) = reusable(entry, launches, known, host) {
+        if let Some(w) = reusable(entry, signed, launches, known, host) {
             known.insert(w.address.clone());
             let mut l = reused(entry, w.pid);
             claim(&mut l, &w, None, host);
@@ -311,19 +313,27 @@ fn start_round<'a>(
 
 /// A window for `entry` that an app already started in this boot opened by
 /// itself: of `entry`'s class, not yet any launch's, and owned by the process
-/// of an earlier launch with the identical signed command that already has
-/// its window. A browser restoring its session opens all its saved windows
+/// of an earlier launch with the identical signed command and folder that
+/// already has its window. Its own launcher is not read: nothing of it runs. A browser restoring its session opens all its saved windows
 /// from its first process; launching it again would hand off to that process
 /// and add one more.
 fn reusable(
     entry: &Entry,
+    signed: &[&Entry],
     launches: &[Launch],
     known: &BTreeSet<String>,
     host: &mut impl Host,
 ) -> Option<Window> {
     let pids: Vec<u32> = launches
         .iter()
-        .filter(|l| l.window_class == entry.window_class && l.exec == entry.exec)
+        .filter(|l| {
+            signed.iter().any(|e| {
+                e.class == l.class
+                    && e.window_class == entry.window_class
+                    && e.exec == entry.exec
+                    && e.cwd == entry.cwd
+            })
+        })
         .filter(|l| l.placement.as_ref().is_some_and(|p| p.address.is_some()))
         .filter_map(|l| l.pid)
         .collect();
@@ -810,6 +820,24 @@ mod tests {
             entry(2, "brave-browser", "brave-beta", 9),
         ];
         let r = go("other-program", doc(0, 0, entries), &mut host);
+        let launched = host
+            .events
+            .iter()
+            .filter(|e| e.starts_with("launch"))
+            .count();
+        assert_eq!(launched, 2);
+        assert_eq!(r.launches.get(1).map(|l| l.status), Some("started"));
+    }
+
+    #[test]
+    fn a_window_is_not_reused_for_the_same_command_in_another_folder() {
+        let mut host = Fake::new();
+        host.shared_pid = Some(7);
+        host.restores = vec![("brave-browser".into(), 1)];
+        let mut b = entry(2, "brave-browser", "brave", 9);
+        b.cwd = Some("/srv".into());
+        let entries = vec![entry(1, "brave-browser", "brave", 2), b];
+        let r = go("other-cwd", doc(0, 0, entries), &mut host);
         let launched = host
             .events
             .iter()

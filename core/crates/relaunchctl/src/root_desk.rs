@@ -23,13 +23,22 @@ pub struct RootDesk {
 }
 
 impl RootDesk {
-    /// Open the controlling terminal for answers.
+    /// Open the controlling terminal, read and write: the list is drawn on
+    /// the same terminal the answer is read from, never on standard output,
+    /// which may be redirected away from the person answering.
     ///
     /// # Errors
     ///
     /// No terminal.
     pub fn new(uid: u32, session: Session, handle: tokio::runtime::Handle) -> Result<Self, String> {
-        let tty = std::fs::File::open("/dev/tty").map_err(|e| format!("no terminal: {e}"))?;
+        let tty = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/tty")
+            .map_err(|e| format!("no terminal: {e}"))?;
+        if !nix::unistd::isatty(&tty).unwrap_or(false) {
+            return Err("no terminal: /dev/tty is not one".into());
+        }
         Ok(RootDesk {
             uid,
             session,
@@ -61,27 +70,33 @@ fn stty(args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-/// The terminal in key-at-a-time mode on its alternate screen, put back as
-/// it was when dropped.
-struct Raw(String);
+/// The terminal in key-at-a-time mode on its alternate screen with line
+/// wrap off, so no row can scroll another away; put back as it was when
+/// dropped. Anything typed before it (during sudo or the fetch) is
+/// discarded, so only a key pressed with the list on screen can answer.
+struct Raw {
+    saved: String,
+    tty: std::fs::File,
+}
 
 impl Raw {
-    fn enter() -> Option<Self> {
+    fn enter(tty: &std::fs::File) -> Option<Self> {
         let saved = stty(&["-g"])?;
+        let mut tty = tty.try_clone().ok()?;
         stty(&["-icanon", "-echo", "-isig", "min", "1", "time", "0"])?;
-        let mut out = std::io::stdout();
-        let _ = write!(out, "\x1b[?1049h\x1b[?25l");
-        let _ = out.flush();
-        Some(Raw(saved))
+        let _ = write!(tty, "\x1b[?1049h\x1b[?25l\x1b[?7l");
+        let _ = tty.flush();
+        let raw = Raw { saved, tty };
+        nix::sys::termios::tcflush(&raw.tty, nix::sys::termios::FlushArg::TCIFLUSH).ok()?;
+        Some(raw)
     }
 }
 
 impl Drop for Raw {
     fn drop(&mut self) {
-        let mut out = std::io::stdout();
-        let _ = write!(out, "\x1b[?25h\x1b[?1049l");
-        let _ = out.flush();
-        let _ = stty(&[&self.0]);
+        let _ = write!(self.tty, "\x1b[?7h\x1b[?25h\x1b[?1049l");
+        let _ = self.tty.flush();
+        let _ = stty(&[&self.saved]);
     }
 }
 
@@ -95,14 +110,11 @@ fn size() -> (usize, usize) {
         .unwrap_or((24, 80))
 }
 
-fn draw(rows: &[String]) {
-    let mut out = std::io::stdout();
-    let _ = write!(out, "\x1b[H");
+/// Each row at its own position: nothing is drawn with a newline, so
+/// nothing scrolls.
+fn draw(out: &mut std::fs::File, rows: &[String]) {
     for (i, r) in rows.iter().enumerate() {
-        let _ = write!(out, "{r}\x1b[K");
-        if i + 1 < rows.len() {
-            let _ = writeln!(out);
-        }
+        let _ = write!(out, "\x1b[{};1H\x1b[2K{r}", i + 1);
     }
     let _ = out.flush();
 }
@@ -128,12 +140,13 @@ impl Desk for RootDesk {
     fn confirm(&mut self, views: &Views, shown: &[u8; 32]) -> Answer {
         let (rows, cols) = size();
         let mut screen = Screen::new(views, cols, rows);
-        let Ok(mut tty) = self.tty.try_clone() else {
+        let (Ok(mut tty), Ok(mut out)) = (self.tty.try_clone(), self.tty.try_clone()) else {
             return Answer::No;
         };
-        let Some(_raw) = Raw::enter() else {
+        let Some(_raw) = Raw::enter(&self.tty) else {
             return Answer::No;
         };
+        let mut seen = (cols, rows);
         let (tx, rx) = mpsc::channel::<Vec<u8>>();
         std::thread::spawn(move || {
             let mut buf = [0u8; 64];
@@ -146,12 +159,19 @@ impl Desk for RootDesk {
         run(
             &mut screen,
             || self.remaining(shown),
-            || match rx.recv_timeout(TICK) {
-                Ok(bytes) => Input::Bytes(bytes),
-                Err(mpsc::RecvTimeoutError::Timeout) => Input::Idle,
-                Err(mpsc::RecvTimeoutError::Disconnected) => Input::Closed,
+            || {
+                let (rows, cols) = size();
+                if (cols, rows) != seen {
+                    seen = (cols, rows);
+                    return Input::Resize(cols, rows);
+                }
+                match rx.recv_timeout(TICK) {
+                    Ok(bytes) => Input::Bytes(bytes),
+                    Err(mpsc::RecvTimeoutError::Timeout) => Input::Idle,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => Input::Closed,
+                }
             },
-            draw,
+            |rows| draw(&mut out, rows),
         )
     }
 

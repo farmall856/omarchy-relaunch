@@ -483,8 +483,8 @@ workspace has focus.
   content.** Relaunch cannot tell two restored Brave windows apart, so the
   one you had on workspace 9 may come back on workspace 2 and the other way
   round.
-- **Only an identical command is reused.** A pin whose command differs
-  (`brave --new-window`, another profile, a URL) is always launched.
+- **Only an identical command is reused.** A pin whose command or folder
+  differs (`brave --new-window`, another profile, a URL) is always launched.
 - **A restored window that appears only after its pin was launched** is not
   taken back; you get the extra window as before.
 
@@ -500,6 +500,18 @@ saved in `~/.local/state/omarchy/workspace-layouts/`). Omarchy floats every
 window on such a workspace, whatever Relaunch did, so a pin captured as
 tiled comes back floating there. That is Omarchy's setting, not a Relaunch
 fault: switch the workspace back to tiling to get tiled windows.
+
+### A program running as you can answer the review
+
+Signing a change takes a terminal window where `sudo` asks for your password
+and Relaunch shows the change for you to confirm. A program already running as
+your user can control that terminal: it can read the password as you type it,
+draw a different list, or press Yes itself. Relaunch does not defend against
+that, and is not meant to: such a program can already change your Hyprland
+configuration directly, or start anything at login without Relaunch, and with
+your password it can become root anyway. What the review does protect
+against is a change that is not what it looks like: what you confirm is
+exactly what is signed.
 
 ### Multiple monitors
 

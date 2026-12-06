@@ -307,10 +307,12 @@ impl<C: Clock, A: Authenticator> Engine<C, A> {
         let cell = self.cell(uid);
         let mut guard = plock(&cell);
 
-        // Drop an expired lease so it cannot wedge the one-per-uid slot.
+        // Drop an expired lease so it cannot wedge the one-per-uid slot, and
+        // cancel its check, which may still be waiting.
         if let Some(t) = &guard.pending {
             if t.expired_at(self.clock.now_secs()) {
-                guard.pending = None;
+                let check = guard.pending.take().and_then(|t| t.check_id);
+                self.fire_invalidate(uid, check);
             } else {
                 return Err(EngineError::Busy);
             }
@@ -414,8 +416,10 @@ impl<C: Clock, A: Authenticator> Engine<C, A> {
             t.check_id = Some(check_id.clone());
             // The challenge gets the transaction's REMAINING lease, not a fresh
             // full timeout, so a stuck agent cannot outlive the slot.
+            // Whole seconds overstate it by up to one, so one is taken off:
+            // the countdown never shows time the lease does not have.
             let elapsed = now.saturating_sub(t.created_secs);
-            let remaining = t.ttl_secs.saturating_sub(elapsed).max(1);
+            let remaining = t.ttl_secs.saturating_sub(elapsed + 1).max(1);
             (
                 t.prompt.clone(),
                 Duration::from_secs(remaining),

@@ -7,7 +7,7 @@
 
 use crate::engine::{AuthRequest, Review};
 use relaunch_core::SignedConfig;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -27,7 +27,6 @@ pub struct Pending {
 }
 
 struct Slot {
-    check_id: String,
     until: Instant,
     pending: Pending,
     answer: Option<bool>,
@@ -36,7 +35,26 @@ struct Slot {
 #[derive(Default)]
 struct State {
     slots: HashMap<u32, Slot>,
-    cancelled: HashSet<String>,
+    /// Check ids cancelled before their wait started, oldest first.
+    cancelled: VecDeque<String>,
+}
+
+/// Most early cancels kept; the oldest goes first. Purge's ids land here too
+/// and are never waited on, so an old one must not crowd out a new one.
+const EARLY_CANCELS: usize = 1024;
+
+impl State {
+    fn take_cancel(&mut self, id: &str) -> bool {
+        let at = self.cancelled.iter().position(|c| c == id);
+        at.and_then(|i| self.cancelled.remove(i)).is_some()
+    }
+}
+
+impl Slot {
+    /// Still waiting for an answer at `now`.
+    fn open(&self, now: Instant) -> bool {
+        self.answer.is_none() && now < self.until
+    }
 }
 
 /// Why a decision was refused. Nothing is signed on any of these.
@@ -78,7 +96,7 @@ impl RootConfirm {
         };
         let until = Instant::now() + req.deadline;
         let mut st = self.lock();
-        if st.cancelled.remove(req.cancellation_id) {
+        if st.take_cancel(req.cancellation_id) {
             return Err("authorization cancelled".into());
         }
         if st.slots.contains_key(&req.uid) {
@@ -87,7 +105,6 @@ impl RootConfirm {
         st.slots.insert(
             req.uid,
             Slot {
-                check_id: req.cancellation_id.to_string(),
                 until,
                 pending: Pending {
                     proposal: (*proposal).clone(),
@@ -99,7 +116,7 @@ impl RootConfirm {
             },
         );
         let result = loop {
-            if st.cancelled.remove(req.cancellation_id) {
+            if st.take_cancel(req.cancellation_id) {
                 break Err("authorization cancelled".to_string());
             }
             if let Some(a) = st.slots.get(&req.uid).and_then(|s| s.answer) {
@@ -124,18 +141,16 @@ impl RootConfirm {
     pub fn review(&self, uid: u32) -> Option<Pending> {
         let st = self.lock();
         let now = Instant::now();
-        st.slots
-            .get(&uid)
-            .filter(|s| s.answer.is_none() && now < s.until)
-            .map(|s| Pending {
-                remaining: s.until - now,
-                ..s.pending.clone()
-            })
+        st.slots.get(&uid).filter(|s| s.open(now)).map(|s| Pending {
+            remaining: s.until - now,
+            ..s.pending.clone()
+        })
     }
 
     /// Answer `uid`'s waiting change. `shown` is the digest of the document
     /// the reviewer displayed; a Yes is accepted only for that exact
-    /// document. A No needs no digest match.
+    /// document. A No needs no digest match. Nothing is answered once the
+    /// deadline has passed, even before the waiting side has woken to see it.
     ///
     /// # Errors
     ///
@@ -145,7 +160,7 @@ impl RootConfirm {
         let slot = st
             .slots
             .get_mut(&uid)
-            .filter(|s| s.answer.is_none())
+            .filter(|s| s.open(Instant::now()))
             .ok_or(DecideError::NothingWaiting)?;
         if yes && &slot.pending.digest != shown {
             return Err(DecideError::NotWhatWasShown);
@@ -159,8 +174,11 @@ impl RootConfirm {
     /// Cancel the wait with this check id, now or when it starts.
     pub fn cancel_id(&self, id: &str) {
         let mut st = self.lock();
-        if st.slots.values().any(|s| s.check_id == id) || st.cancelled.len() < 1024 {
-            st.cancelled.insert(id.to_string());
+        if !st.cancelled.iter().any(|c| c == id) {
+            if st.cancelled.len() >= EARLY_CANCELS {
+                st.cancelled.pop_front();
+            }
+            st.cancelled.push_back(id.to_string());
         }
         drop(st);
         self.changed.notify_all();
@@ -268,6 +286,32 @@ mod tests {
     }
 
     #[test]
+    fn no_answer_is_taken_after_the_deadline_even_before_the_wait_wakes() {
+        let rc = RootConfirm::default();
+        rc.lock().slots.insert(
+            7,
+            Slot {
+                until: Instant::now(),
+                pending: Pending {
+                    proposal: doc(),
+                    base: doc(),
+                    digest: [1; 32],
+                    remaining: Duration::ZERO,
+                },
+                answer: None,
+            },
+        );
+        for yes in [true, false] {
+            assert_eq!(
+                rc.decide(7, &[1; 32], yes),
+                Err(DecideError::NothingWaiting)
+            );
+        }
+        assert!(rc.review(7).is_none());
+        assert_eq!(rc.lock().slots.get(&7).and_then(|s| s.answer), None);
+    }
+
+    #[test]
     fn only_root_may_review_or_answer() {
         assert_eq!(root_only(0), Ok(()));
         for uid in [1, 1000, 65534, u32::MAX] {
@@ -286,18 +330,24 @@ mod tests {
     }
 
     #[test]
-    fn early_cancels_are_bounded_but_a_waiting_check_is_always_cancellable() {
+    fn early_cancels_are_bounded_and_a_new_one_always_counts() {
         let rc = Arc::new(RootConfirm::default());
-        for i in 0..1024 {
-            rc.cancel_id(&format!("junk{i}"));
+        // Purge's ids are never waited on; they must not crowd out a check.
+        for i in 0..EARLY_CANCELS + 5 {
+            rc.cancel_id(&format!("purge{i}"));
         }
-        // Full: an early cancel for a check not yet waiting is dropped...
+        assert_eq!(rc.lock().cancelled.len(), EARLY_CANCELS);
         rc.cancel_id("late");
+        assert_eq!(
+            wait_on(&rc, "late").join().unwrap(),
+            Err("authorization cancelled".into())
+        );
+        // A cancel is used once: the next wait under that id is not cancelled.
         let w = wait_on(&rc, "late");
         until_waiting(&rc);
         rc.decide(7, &[1; 32], true).unwrap();
         assert_eq!(w.join().unwrap(), Ok(true));
-        // ...but a check that is waiting is always cancelled.
+        // A check that is already waiting is cancelled too.
         let w = wait_on(&rc, "now");
         until_waiting(&rc);
         rc.cancel_id("now");

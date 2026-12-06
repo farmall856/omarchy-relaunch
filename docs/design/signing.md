@@ -29,6 +29,32 @@ the user has to try again. It cannot get anything added to the list that way.
 The alternative, refusing a removal while a change is pending, let such a
 program block removals for as long as it liked.
 
+## Root review of a change: what it relies on
+
+A change is signed only after root's `relaunch authorize-changes`, started
+through `sudo` in a terminal, has shown it and the person has answered Yes.
+relaunchd signs only the document whose digest root's program displayed
+(`docs/tla/RootConfirm.tla`, `SignsWhatWasShown`). That proof assumes two
+things the code cannot prove: what is drawn reaches the person's eyes, and
+the Yes comes from that person. The program does what it can for both. It
+draws and reads only on the controlling terminal (`/dev/tty`), never on
+standard output. It turns off line wrap and places every row itself,
+measuring every non-ASCII character as two cells, so no row can push another
+off the screen. It discards anything typed before the list appeared, and it
+reads each escape sequence to its end, so no byte of one can answer.
+
+**Outside the boundary: a process running as the user that owns the
+terminal.** Such a process can read the sudo password as it is typed, and
+with it can become root and sign anything. It can also draw a different list
+over root's, or type the Yes itself. Root's review cannot defend against it,
+and polkit's would not either: the polkit agent that asks for the password
+runs in the user's own session too. The review protects against a change
+that is not what it looks like, not against a user account that is already
+taken over. This is an accepted limit (decided 2026-12-06): a program that
+can do this can also change the Hyprland configuration directly, or start
+anything at login by other means than Relaunch, so redesigning the review
+around it would protect nothing.
+
 ## Rules
 
 - **The approval dialog shows `relaunchd`'s words.** `diff::prompt` is one
