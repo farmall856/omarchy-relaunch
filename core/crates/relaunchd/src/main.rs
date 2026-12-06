@@ -150,11 +150,7 @@ impl Service {
             .await?
             .get_connection_unix_user(BusName::from(sender))
             .await?;
-        if uid == 0 {
-            Ok(())
-        } else {
-            Err(fdo::Error::AccessDenied("root only".into()))
-        }
+        relaunchd::confirm::root_only(uid).map_err(|e| fdo::Error::AccessDenied(e.into()))
     }
 
     async fn run_blocking<T, F>(&self, f: F) -> fdo::Result<T>

@@ -154,6 +154,22 @@ pub fn render(shown: &Shown) -> Vec<String> {
     lines
 }
 
+/// The user whose change is reviewed: run as root, by sudo from that user's
+/// own (non-root) account.
+///
+/// # Errors
+///
+/// Not root, or no usable `SUDO_UID`.
+pub fn sudo_user(euid: u32, sudo_uid: Option<&str>) -> Result<u32, &'static str> {
+    if euid != 0 {
+        return Err("authorize-changes runs only through sudo");
+    }
+    match sudo_uid.and_then(|u| u.parse::<u32>().ok()) {
+        Some(u) if u != 0 => Ok(u),
+        _ => Err("authorize-changes needs SUDO_UID: run it with sudo from your own account"),
+    }
+}
+
 /// How the program talks to relaunchd and the person.
 pub trait Desk {
     /// The change waiting for the user, if any.
@@ -300,6 +316,33 @@ mod tests {
         ] {
             assert!(text.contains(needle), "missing {needle:?} in\n{text}");
         }
+    }
+
+    #[test]
+    fn the_check_code_is_the_digests_first_eight_bytes_in_four_groups() {
+        let mut d = [0u8; 32];
+        d[..8].copy_from_slice(&[0x9b, 0x92, 0x17, 0x17, 0x5d, 0x1b, 0xc6, 0x47]);
+        assert_eq!(check_code(&d), "9b92-1717-5d1b-c647");
+    }
+
+    #[test]
+    fn the_user_is_the_one_sudo_ran_for() {
+        assert_eq!(sudo_user(0, Some("1000")), Ok(1000));
+        assert!(sudo_user(1000, Some("1000")).is_err());
+        assert!(sudo_user(0, Some("0")).is_err());
+        assert!(sudo_user(0, None).is_err());
+        assert!(sudo_user(0, Some("x")).is_err());
+    }
+
+    #[test]
+    fn an_unchanged_app_is_marked_same() {
+        let shown = Shown {
+            proposal: cfg("firefox"),
+            base: cfg("firefox"),
+        };
+        let text = render(&shown).join("\n");
+        assert!(text.contains("  same    Firefox"), "{text}");
+        assert!(!text.contains("CHANGED"));
     }
 
     #[test]

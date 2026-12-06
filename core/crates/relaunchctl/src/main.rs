@@ -85,17 +85,13 @@ fn say(line: &str) {
 
 /// Run as root through sudo: review the `SUDO_UID` user's waiting change.
 async fn authorize_changes() -> i32 {
-    if relaunch_sys::current_uid() != 0 {
-        say("authorize-changes runs only through sudo");
-        return 2;
-    }
-    let uid = match std::env::var("SUDO_UID")
-        .ok()
-        .and_then(|u| u.parse::<u32>().ok())
-    {
-        Some(u) if u != 0 => u,
-        _ => {
-            say("authorize-changes needs SUDO_UID: run it with sudo from your own account");
+    let uid = match relaunchctl::confirm::sudo_user(
+        relaunch_sys::current_uid(),
+        std::env::var("SUDO_UID").ok().as_deref(),
+    ) {
+        Ok(u) => u,
+        Err(e) => {
+            say(e);
             return 2;
         }
     };

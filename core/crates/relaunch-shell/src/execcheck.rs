@@ -303,6 +303,18 @@ pub fn word_is_ok(word: &str, path: &str, mode: Mode) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ansi_c_hex_and_unicode_escapes_read_as_bash_reads_them() {
+        let one = |t: &str| super::plain_argv(t).map(|a| a.get(1).cloned());
+        assert_eq!(one("p $'\\x41'"), Some(Some("A".into())));
+        assert_eq!(one("p $'\\x414'"), Some(Some("A4".into())));
+        assert_eq!(one("p $'\\x7f'"), Some(Some("\u{7f}".into())));
+        assert_eq!(one("p $'\\x80'"), None);
+        assert_eq!(one("p $'\\u0085z'"), Some(Some("\u{85}z".into())));
+        assert_eq!(one("p $'\\U000e0001'"), Some(Some("\u{e0001}".into())));
+        assert_eq!(one("p $'\\xg'"), Some(Some("\\xg".into())));
+    }
+
     use super::*;
     use crate::shell::Exec;
 

@@ -127,6 +127,49 @@ mod tests {
         assert_eq!(command_text(&shell).text, "a | b");
     }
 
+    fn argv_text(argv: &[&str]) -> CommandText {
+        command_text(&canonical_exec_string(
+            &argv.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>(),
+        ))
+    }
+
+    #[test]
+    fn each_kind_of_hidden_character_has_its_escape() {
+        assert_eq!(argv_text(&["p", "\u{1}"]).text, "p $'\\x01'");
+        assert_eq!(argv_text(&["p", "\u{7f}"]).text, "p $'\\x7f'");
+        assert_eq!(argv_text(&["p", "\u{85}"]).text, "p $'\\u0085'");
+        assert_eq!(argv_text(&["p", "\u{80}"]).text, "p $'\\u0080'");
+        assert_eq!(argv_text(&["p", "\u{e0001}"]).text, "p $'\\U000e0001'");
+        assert_eq!(
+            argv_text(&["p", "a'\\\t\r\n"]).text,
+            "p $'a\\'\\\\\\t\\r\\n'"
+        );
+        for w in ["\u{1}", "\u{7f}", "\u{85}", "\u{e0001}", "a'\\\t\r\n"] {
+            assert!(argv_text(&["p", w]).editable, "{w:?}");
+        }
+    }
+
+    #[test]
+    fn a_typed_command_with_hidden_characters_is_shown_as_its_argv() {
+        let t = argv_text(&[SHELL, "-c", "echo \u{1b}[2J"]);
+        assert_eq!(t.text, "/usr/bin/bash -c $'echo \\E[2J'");
+        assert!(t.editable);
+    }
+
+    #[test]
+    fn only_a_leading_assignment_has_its_equals_escaped() {
+        assert_eq!(argv_text(&["a=/x", "printf"]).text, "a\\=/x printf");
+        assert!(argv_text(&["a=/x", "printf"]).editable);
+        assert_eq!(argv_text(&["prog", "a=b"]).text, "prog a=b");
+    }
+
+    #[test]
+    fn the_folder_is_the_home_folder_or_the_path_as_a_word() {
+        assert_eq!(folder_text(None), "(home folder)");
+        assert_eq!(folder_text(Some("/srv/a b")), quote_word("/srv/a b"));
+        assert_eq!(folder_text(Some("/x\u{1b}")), "$'/x\\E'");
+    }
+
     #[test]
     fn hidden_characters_are_written_as_escapes() {
         let exec = canonical_exec_string(&["prog".into(), "a\u{1b}[2Kb\u{202e}c".into()]);

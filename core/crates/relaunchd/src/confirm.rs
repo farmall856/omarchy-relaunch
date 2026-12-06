@@ -157,6 +157,19 @@ impl RootConfirm {
     }
 }
 
+/// Only a caller whose bus uid is root may review or answer a change.
+///
+/// # Errors
+///
+/// Any other uid.
+pub fn root_only(caller_uid: u32) -> Result<(), &'static str> {
+    if caller_uid == 0 {
+        Ok(())
+    } else {
+        Err("root only")
+    }
+}
+
 /// A [`RootConfirm`] answers Authorize; it never answers Purge.
 impl crate::engine::Authenticator for std::sync::Arc<RootConfirm> {
     fn authorize(&self, req: AuthRequest<'_>) -> Result<bool, String> {
@@ -164,5 +177,95 @@ impl crate::engine::Authenticator for std::sync::Arc<RootConfirm> {
             crate::engine::AuthAction::Authorize => self.wait(&req),
             crate::engine::AuthAction::Purge => Err("purge is not confirmed here".into()),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::AuthAction;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    fn doc() -> SignedConfig {
+        SignedConfig {
+            v: 2,
+            uid: 7,
+            user: "u".into(),
+            gen: 1,
+            pre_launch_ms: 0,
+            post_launch_ms: 0,
+            entries: vec![],
+        }
+    }
+
+    /// Run `wait` for `id` on a thread with a 2 s deadline.
+    fn wait_on(
+        rc: &Arc<RootConfirm>,
+        id: &'static str,
+    ) -> std::thread::JoinHandle<Result<bool, String>> {
+        let rc = rc.clone();
+        std::thread::spawn(move || {
+            let (p, b) = (doc(), doc());
+            let d = [1u8; 32];
+            rc.wait(&AuthRequest {
+                action: AuthAction::Authorize,
+                uid: 7,
+                sender: ":1.1",
+                message: "",
+                cancellation_id: id,
+                deadline: Duration::from_secs(2),
+                review: Some(Review {
+                    proposal: &p,
+                    base: &b,
+                    digest: &d,
+                }),
+            })
+        })
+    }
+
+    fn until_waiting(rc: &RootConfirm) {
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        while rc.review(7).is_none() {
+            assert!(std::time::Instant::now() < until, "nothing came to wait");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn only_root_may_review_or_answer() {
+        assert_eq!(root_only(0), Ok(()));
+        for uid in [1, 1000, 65534, u32::MAX] {
+            assert_eq!(root_only(uid), Err("root only"));
+        }
+    }
+
+    #[test]
+    fn a_cancel_that_arrives_before_the_wait_still_cancels_it() {
+        let rc = Arc::new(RootConfirm::default());
+        rc.cancel_id("a");
+        assert_eq!(
+            wait_on(&rc, "a").join().unwrap(),
+            Err("authorization cancelled".into())
+        );
+    }
+
+    #[test]
+    fn early_cancels_are_bounded_but_a_waiting_check_is_always_cancellable() {
+        let rc = Arc::new(RootConfirm::default());
+        for i in 0..1024 {
+            rc.cancel_id(&format!("junk{i}"));
+        }
+        // Full: an early cancel for a check not yet waiting is dropped...
+        rc.cancel_id("late");
+        let w = wait_on(&rc, "late");
+        until_waiting(&rc);
+        rc.decide(7, &[1; 32], true).unwrap();
+        assert_eq!(w.join().unwrap(), Ok(true));
+        // ...but a check that is waiting is always cancelled.
+        let w = wait_on(&rc, "now");
+        until_waiting(&rc);
+        rc.cancel_id("now");
+        assert_eq!(w.join().unwrap(), Err("authorization cancelled".into()));
     }
 }
