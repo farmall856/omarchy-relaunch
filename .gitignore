@@ -11,3 +11,4 @@
 relaunch.conf
 config.json
 /.gate/
+/.gate-timings/

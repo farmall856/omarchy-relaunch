@@ -51,7 +51,7 @@ isolate "$GATE_ROOT"
 trap isolate_cleanup EXIT
 
 # Shell that must stay shellcheck-clean.
-SHELLCHECK_STRICT=(relaunch bin/gate tests/tla.sh docs/tla/gen-cfgs.sh install.sh git-init.sh tests/gate.sh tests/check-notices.sh tests/check-docs.sh tests/capture-test.sh tests/hooks-test.sh tests/install-test.sh tests/anchor-lua-test.sh tests/live-list.sh tests/differential.sh tests/differential/world.sh tests/restore-parity.sh tests/pkgbuild-test.sh packaging/boot-tools.sh packaging/pin-release.sh tests/boot-tools-test.sh tests/isolate-test.sh tests/lib/isolate.sh tests/lib/live-state.sh tests/mutants-shell.sh)
+SHELLCHECK_STRICT=(relaunch bin/gate tests/tla.sh docs/tla/gen-cfgs.sh install.sh git-init.sh tests/gate.sh tests/check-notices.sh tests/check-docs.sh tests/capture-test.sh tests/hooks-test.sh tests/install-test.sh tests/anchor-lua-test.sh tests/live-list.sh tests/differential.sh tests/differential/world.sh tests/restore-parity.sh tests/pkgbuild-test.sh packaging/boot-tools.sh packaging/pin-release.sh tests/boot-tools-test.sh tests/isolate-test.sh tests/lib/isolate.sh tests/lib/live-state.sh tests/lib/timing.sh tests/mutants-shell.sh)
 # Reported, not enforced (see header).
 SHELLCHECK_REPORT=(tests/oracle/relaunch tests/relaunch-test.sh)
 
@@ -67,7 +67,8 @@ SHELLCHECK_REPORT=(tests/oracle/relaunch tests/relaunch-test.sh)
 RUST_LIVE_CASES='^live:lookup:'
 RUST_PORTED_CASES='^(install-signed|boot-|ensure-hooks|uninstall|probe-|index-dump|lookup:|capture:|resolve:|trust-|label-|propose$|list|snapshot|reload|last-boot|last-session|suite:)'
 
-step() { printf '\n==> %s\n' "$1"; }
+# shellcheck source=tests/lib/timing.sh
+. "$ROOT/tests/lib/timing.sh"
 
 LIVE_STORE_BEFORE="$(live_store)"
 
@@ -195,4 +196,5 @@ step "the live key store is untouched"
   || { printf 'the gate changed the key store %s: was\n%s\nnow\n%s\n' "$LIVE_STORE" "$LIVE_STORE_BEFORE" "$(live_store)" >&2; exit 1; }
 printf '    public.json %s\n    %s\n' "$(head -n1 <<<"$LIVE_STORE_BEFORE")" "$(tail -n1 <<<"$LIVE_STORE_BEFORE")"
 
+step_end
 printf '\ngate: ok\n'
