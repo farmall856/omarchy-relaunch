@@ -1,7 +1,7 @@
 # Self-restoring applications
 
 Analysis and recommendation for [#14](https://github.com/farmall856/omarchy-relaunch/issues/14).
-**Nothing here is implemented.** Written for review.
+**Partly implemented:** boot reuse (the `reused` status) shipped in 2.1.0; see the README's *Apps that restore themselves*. The rest was written for review.
 
 ## What happened
 

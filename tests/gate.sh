@@ -18,7 +18,7 @@
 #   the boot tools pin agrees with the PKGBUILD, boot-tools.sh installs only
 #   what it pins (tests/boot-tools-test.sh), the release workflow pins every
 #   action by commit
-#   the polkit rule, executed (authorize and purge: AUTH_SELF or NO)
+#   the polkit rule, executed (purge: AUTH_SELF or NO)
 #   qmllint on the panel QML
 #   AGENTS.md is at most 150 lines and the docs it points to exist
 #   the live key store (/var/lib/omarchy-relaunch/<uid>) and the live config

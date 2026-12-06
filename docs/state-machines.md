@@ -68,7 +68,7 @@ to the model's invariants:
 | Model invariant | Check in `txn.rs` |
 |---|---|
 | NoLostUpdate | an authorize whose prepare predates a Reduce or Purge (epoch changed) returns `Stale` and signs nothing |
-| NoPromptForStale | a Reduce during the polkit check makes the approved change `Stale` (`a_removal_during_a_check_makes_the_approved_change_stale`) |
+| NoPromptForStale | a Reduce during root's review makes the approved change `Stale` (`a_removal_during_a_check_makes_the_approved_change_stale`) |
 | NoCommitAfterWatch, PendingIsLive | a Disconnect of the sender clears the pending change; `has_pending`/`any_pending` equal the model after every step |
 | OneSlot | a second Prepare while one is pending returns `Busy` |
 | GenMonotone | the stored generations stay equal, step by one, or reset to 0 by a purge (`the_lifecycle_matches_the_model`) |

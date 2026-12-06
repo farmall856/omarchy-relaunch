@@ -64,7 +64,7 @@ package() {
   install -dm0755 "$pkgdir/usr/bin"
   ln -s /usr/lib/omarchy-relaunch/relaunch "$pkgdir/usr/bin/relaunch"
 
-  # polkit: the authorize + purge actions (allow_active=auth_self) and the rule
+  # polkit: the purge action (allow_active=auth_self) and the rule
   # that out-orders empower.rules and denies non-local/inactive callers.
   install -Dm0644 packaging/polkit/io.github.laytonf.relaunch.policy \
     "$pkgdir/usr/share/polkit-1/actions/io.github.laytonf.relaunch.policy"

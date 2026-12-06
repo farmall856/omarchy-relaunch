@@ -9,7 +9,8 @@ Crates (built in reviewable chunks):
   and Ed25519 sign/verify. No I/O, no D-Bus, no polkit. The service, the login
   anchor and the client all build on this so they agree byte-for-byte on what
   was authorized. **(chunk 1, done)**
-- `relaunchd` — root D-Bus service: Prepare/Authorize/Reduce/Purge, polkit,
+- `relaunchd` — root D-Bus service: Prepare/Authorize/Reduce/Purge, root's review of
+  each Authorize, polkit for Purge,
   per-uid key, lease state machine, durable `gen` commit. *(chunk 2)*
 - `relaunch-anchor` — user-mode login verifier + boot + placement sampling.
   *(chunk 4)*
