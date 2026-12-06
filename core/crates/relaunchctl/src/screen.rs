@@ -39,6 +39,8 @@ pub enum Key {
     PageDown,
     /// Esc, Ctrl-C or `q`: answer No.
     Cancel,
+    /// `d`: switch between the summary and everything that is signed.
+    Detail,
 }
 
 /// The keys in bytes read from a raw terminal. A lone Esc is Cancel; an
@@ -60,6 +62,7 @@ pub fn keys(bytes: &[u8]) -> Vec<Key> {
             b'j' => Some(Key::Down),
             b' ' => Some(Key::PageDown),
             b'q' | 3 => Some(Key::Cancel),
+            b'd' => Some(Key::Detail),
             0x1b => match (bytes.get(i), bytes.get(i + 1)) {
                 (Some(b'[' | b'O'), Some(&c)) => {
                     i += 2;
@@ -140,44 +143,141 @@ pub fn run(
     }
 }
 
+/// How a line is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Style {
+    /// Ordinary text.
+    Plain,
+    /// The title bar.
+    Title,
+    /// A section heading.
+    Section,
+    /// A new app (green).
+    New,
+    /// A changed app (yellow).
+    Changed,
+    /// A removed app (red).
+    Removed,
+    /// An unchanged app (dim).
+    Dim,
+}
+
+impl Style {
+    fn sgr(self) -> &'static str {
+        match self {
+            Style::Plain => "",
+            Style::Title => "\x1b[1;7m",
+            Style::Section => "\x1b[1m",
+            Style::New => "\x1b[1;32m",
+            Style::Changed => "\x1b[1;33m",
+            Style::Removed => "\x1b[1;31m",
+            Style::Dim => "\x1b[2m",
+        }
+    }
+}
+
+/// One logical line: its text (already escaped), how it is drawn, and the
+/// column its wrapped rows start at, so a value stays under its column.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    /// How it is drawn.
+    pub style: Style,
+    /// Where continuation rows start.
+    pub hang: usize,
+    /// The text.
+    pub text: String,
+}
+
+impl Line {
+    /// A line that wraps to the left edge.
+    #[must_use]
+    pub fn new(style: Style, text: String) -> Self {
+        Line {
+            style,
+            hang: 0,
+            text,
+        }
+    }
+
+    /// A line whose wrapped rows start at column `hang`.
+    #[must_use]
+    pub fn hanging(style: Style, hang: usize, text: String) -> Self {
+        Line { style, hang, text }
+    }
+}
+
+/// The two views of one document: the default, and every signed field in
+/// full (the `d` key).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Views {
+    /// The default view.
+    pub normal: Vec<Line>,
+    /// Everything that is signed.
+    pub detail: Vec<Line>,
+}
+
+/// `lines` cut to `width` columns; continuation rows are indented by each
+/// line's hang (at most half the width).
+#[must_use]
+pub fn wrap(lines: &[Line], width: usize) -> Vec<(Style, String)> {
+    let mut rows = Vec::new();
+    for l in lines {
+        let chars: Vec<char> = l.text.chars().collect();
+        let hang = l.hang.min(width / 2);
+        let (first, rest) = chars.split_at(chars.len().min(width));
+        rows.push((l.style, first.iter().collect()));
+        for c in rest.chunks(width - hang) {
+            rows.push((l.style, " ".repeat(hang) + &c.iter().collect::<String>()));
+        }
+    }
+    rows
+}
+
 /// The screen's state.
 pub struct Screen {
-    rows: Vec<String>,
+    normal: Vec<(Style, String)>,
+    detail: Vec<(Style, String)>,
+    full: bool,
+    width: usize,
     body: usize,
     top: usize,
     yes: bool,
 }
 
-/// Rows under the list: the scroll hint, the question with the countdown,
-/// and the choice.
+/// Rows under the list: the scroll position, the keys, the question with
+/// the countdown, and the choice.
 const FOOTER: usize = 4;
 
+/// The keys, on the screen; `d` first, so a narrow terminal still shows it.
+pub const HELP: &str = "d shows everything signed  y/n answer  Tab select  Enter submit  PgUp/PgDn";
+
 impl Screen {
-    /// A screen for `lines`, `width` x `height` characters, No selected.
+    /// A screen for `views`, `width` x `height` characters, the default view,
+    /// No selected.
     #[must_use]
-    pub fn new(lines: &[String], width: usize, height: usize) -> Self {
-        let width = width.max(20);
-        let rows = lines
-            .iter()
-            .flat_map(|l| {
-                let chars: Vec<char> = l.chars().collect();
-                if chars.is_empty() {
-                    vec![String::new()]
-                } else {
-                    chars.chunks(width).map(|c| c.iter().collect()).collect()
-                }
-            })
-            .collect();
+    pub fn new(views: &Views, width: usize, height: usize) -> Self {
+        let width = width.max(40);
         Screen {
-            rows,
+            normal: wrap(&views.normal, width),
+            detail: wrap(&views.detail, width),
+            full: false,
+            width,
             body: height.saturating_sub(FOOTER).max(1),
             top: 0,
             yes: false,
         }
     }
 
+    fn rows(&self) -> &[(Style, String)] {
+        if self.full {
+            &self.detail
+        } else {
+            &self.normal
+        }
+    }
+
     fn last_top(&self) -> usize {
-        self.rows.len().saturating_sub(self.body)
+        self.rows().len().saturating_sub(self.body)
     }
 
     /// Apply a key; the answer if it ends the review.
@@ -189,6 +289,10 @@ impl Screen {
             Key::Toggle => self.yes = !self.yes,
             Key::Left => self.yes = true,
             Key::Right => self.yes = false,
+            Key::Detail => {
+                self.full = !self.full;
+                self.top = self.top.min(self.last_top());
+            }
             Key::Up => self.top = self.top.saturating_sub(1),
             Key::Down => self.top = (self.top + 1).min(self.last_top()),
             Key::PageUp => self.top = self.top.saturating_sub(self.body),
@@ -200,20 +304,31 @@ impl Screen {
     /// The rows to draw, with `left` on relaunchd's clock.
     #[must_use]
     pub fn frame(&self, left: Duration) -> Vec<String> {
-        let end = (self.top + self.body).min(self.rows.len());
-        let mut out: Vec<String> = self.rows.get(self.top..end).unwrap_or_default().to_vec();
+        let rows = self.rows();
+        let end = (self.top + self.body).min(rows.len());
+        let mut out: Vec<String> = rows
+            .get(self.top..end)
+            .unwrap_or_default()
+            .iter()
+            .map(|(style, text)| match style.sgr() {
+                "" => text.clone(),
+                sgr => format!("{sgr}{text}\x1b[0m"),
+            })
+            .collect();
         out.resize(self.body, String::new());
-        out.push(if self.rows.len() > self.body {
-            format!(
-                "-- lines {}-{} of {}: Up/Down or PgUp/PgDn to scroll --",
-                self.top + 1,
-                end,
-                self.rows.len()
-            )
+        let view = if self.full {
+            "everything signed"
         } else {
-            String::new()
-        });
-        out.push(String::new());
+            "summary"
+        };
+        out.push(format!(
+            "-- lines {}-{} of {} ({view} view) --",
+            self.top + 1,
+            end,
+            rows.len()
+        ));
+        let help: String = HELP.chars().take(self.width).collect();
+        out.push(format!("\x1b[2m{help}\x1b[0m"));
         out.push(format!(
             "Confirm changes?  Time left: {}  (then nothing is signed)",
             clock(left)
@@ -238,8 +353,17 @@ impl Screen {
 mod tests {
     use super::*;
 
-    fn lines(n: usize) -> Vec<String> {
-        (1..=n).map(|i| format!("line {i}")).collect()
+    /// `n` plain lines; the full view says "full" instead of "line".
+    fn lines(n: usize) -> Views {
+        let view = |word: &str| {
+            (1..=n)
+                .map(|i| Line::new(Style::Plain, format!("{word} {i}")))
+                .collect()
+        };
+        Views {
+            normal: view("line"),
+            detail: view("full"),
+        }
     }
 
     fn plain(s: &str) -> String {
@@ -308,15 +432,95 @@ mod tests {
     }
 
     #[test]
-    fn the_scroll_hint_shows_only_when_the_list_does_not_fit() {
-        let hint = |n: usize| {
-            Screen::new(&lines(n), 80, 24)
-                .frame(Duration::from_secs(1))
-                .iter()
-                .any(|r| r.contains("to scroll"))
+    fn d_switches_to_everything_signed_and_back_keeping_the_place() {
+        let mut s = Screen::new(&lines(100), 80, 24);
+        let first = |s: &Screen| s.frame(Duration::from_secs(1)).first().cloned().unwrap();
+        let pos = |s: &Screen| s.frame(Duration::from_secs(1)).get(20).cloned().unwrap();
+        s.key(Key::PageDown);
+        assert_eq!(first(&s), "line 21");
+        assert!(pos(&s).contains("(summary view)"));
+        assert_eq!(keys(b"d"), [Key::Detail]);
+        assert_eq!(s.key(Key::Detail), None);
+        assert_eq!(first(&s), "full 21");
+        assert!(pos(&s).contains("(everything signed view)"));
+        s.key(Key::Detail);
+        assert_eq!(first(&s), "line 21");
+        assert!(s
+            .frame(Duration::from_secs(1))
+            .iter()
+            .any(|r| r.contains("d shows everything signed")));
+    }
+
+    #[test]
+    fn a_shorter_view_keeps_the_place_inside_it() {
+        let v = Views {
+            normal: lines(100).normal,
+            detail: lines(30).detail,
         };
-        assert!(!hint(20));
-        assert!(hint(21));
+        let mut s = Screen::new(&v, 80, 24);
+        for _ in 0..4 {
+            s.key(Key::PageDown);
+        }
+        s.key(Key::Detail);
+        assert_eq!(
+            s.frame(Duration::from_secs(1)).first().map(String::as_str),
+            Some("full 11")
+        );
+    }
+
+    #[test]
+    fn wrapped_values_stay_under_their_column_and_are_whole() {
+        let value = "v".repeat(150);
+        let rows = wrap(
+            &[Line::hanging(
+                Style::Plain,
+                16,
+                format!("    command     {value}"),
+            )],
+            60,
+        );
+        assert_eq!(rows.len(), 4);
+        for (_, r) in rows.iter().skip(1) {
+            assert!(
+                r.starts_with(&" ".repeat(16)) && !r.starts_with(&" ".repeat(17)),
+                "{r:?}"
+            );
+            assert!(r.chars().count() <= 60);
+        }
+        let joined: String = rows
+            .iter()
+            .enumerate()
+            .map(|(i, (_, r))| if i == 0 { r.as_str() } else { &r[16..] })
+            .collect();
+        assert_eq!(joined, format!("    command     {value}"));
+    }
+
+    #[test]
+    fn each_kind_has_its_colour_and_plain_text_has_none() {
+        let v = Views {
+            normal: [
+                Style::New,
+                Style::Changed,
+                Style::Removed,
+                Style::Dim,
+                Style::Plain,
+            ]
+            .into_iter()
+            .map(|st| Line::new(st, "x".into()))
+            .collect(),
+            detail: vec![],
+        };
+        let f = Screen::new(&v, 80, 24).frame(Duration::from_secs(1));
+        assert_eq!(
+            f[..5],
+            [
+                "\x1b[1;32mx\x1b[0m",
+                "\x1b[1;33mx\x1b[0m",
+                "\x1b[1;31mx\x1b[0m",
+                "\x1b[2mx\x1b[0m",
+                "x"
+            ]
+        );
     }
 
     #[test]
@@ -363,13 +567,22 @@ mod tests {
         assert_eq!(seen.len(), 50);
         let f = s.frame(Duration::from_secs(1));
         assert_eq!(f.get(19).map(String::as_str), Some("line 50"));
-        assert!(f.iter().any(|r| r.contains("lines 31-50 of 50")));
+        assert!(f
+            .iter()
+            .any(|r| r.contains("lines 31-50 of 50 (summary view)")));
     }
 
     #[test]
     fn a_long_line_is_wrapped_whole() {
         let long = format!("command: {}", "x".repeat(300));
-        let s = Screen::new(std::slice::from_ref(&long), 80, 24);
+        let s = Screen::new(
+            &Views {
+                normal: vec![Line::new(Style::Plain, long.clone())],
+                detail: vec![],
+            },
+            80,
+            24,
+        );
         let joined: String = s
             .frame(Duration::from_secs(1))
             .iter()

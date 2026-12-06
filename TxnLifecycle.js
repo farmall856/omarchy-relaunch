@@ -31,8 +31,9 @@ function create(fx) {
     resolved: true,
     committing: false,
     authorizing: false,
-    // The user asked to cancel after Authorize was sent: the outcome decides.
-    cancelAsked: false,
+    // Authorize opened the Relaunch window: the panel is told the outcome,
+    // since it has usually closed by then.
+    inWindow: false,
     // This attempt's reduce request was sent: relaunchd may already have
     // signed it.
     reduceSent: false,
@@ -96,6 +97,15 @@ function create(fx) {
     // With no helper left to drain (an attempt waiting on the user's answer),
     // ownership is released here: nothing else will.
     else release()
+    if (s.outcome !== "committed") report()
+  }
+
+  // Tell the panel the outcome of a change answered in the Relaunch window,
+  // once, when it is final (for a signed change, after it is saved here).
+  function report() {
+    if (!s.inWindow) return
+    s.inWindow = false
+    if (fx.authorizeFinished) fx.authorizeFinished(s.outcome, s.status, s.statusIsError)
   }
 
   function release() {
@@ -179,7 +189,7 @@ function create(fx) {
       s.resolved = false
       s.committing = true
       s.authorizing = false
-      s.cancelAsked = false
+      s.inWindow = false
       s.reduceSent = false
       s.installing = false
       s.review = null
@@ -307,16 +317,11 @@ function create(fx) {
         // Only an expanding change is reviewed; a reduce is never authorized.
         if (s.mode !== "commit" || s.review !== null) return
         s.review = { summary: String(ev.summary || ""), diff: String(ev.diff || "") }
-        s.status = "Review the apps below, then Authorize. To cancel after that, press Escape in the system dialog."
+        s.status = "Review the apps below, then Authorize. You confirm or refuse it in the Relaunch window that opens."
         s.statusIsError = false
       } else if (ev.event === "committed") {
         var config = String(ev.config || "")
-        var late = s.cancelAsked
-        resolve(late ? "Saved. Your cancel came after you authorized." : s.okText, false)
-        if (late) {
-          s.notice = (s.what ? s.what + ": " : "") + "saved. Your cancel came after you authorized, so the change was already made."
-          s.noticeIsError = false
-        }
+        resolve(s.okText, false)
         if (config !== "") {
           s.installing = true
           fx.install(config, s.okText, s.mode, function (ok, error) {
@@ -329,15 +334,14 @@ function create(fx) {
               s.notice = (s.what ? s.what + ": " : "") + s.status
               s.noticeIsError = true
             }
+            report()
             release()
             render()
           })
         }
+        if (!s.installing) report()
       } else if (ev.event === "nothing") {
         resolve("Nothing to authorize — the list already matches.", false, "nothing")
-      } else if ((ev.event === "error" || ev.event === "denied") && s.cancelAsked) {
-        // Nothing was signed: the cancel the user asked for is what happened.
-        resolve("Cancelled.", false, "cancelled")
       } else if (ev.event === "denied") {
         resolve(String(ev.message || "It was not approved, so nothing was changed."), false, "denied")
       } else if (ev.event === "error") {
@@ -365,6 +369,7 @@ function create(fx) {
       if (!c || c.kind !== "commit" || !live(c.attempt) || s.review === null || s.authorizing) return
       fx.writeCommit(c.attempt, '{"decision":"authorize"}\n')
       if (fx.openAuthorizeWindow) fx.openAuthorizeWindow()
+      s.inWindow = true
       s.authorizing = true
       s.status = "Check the full list in the Relaunch window, then confirm it there."
       s.statusIsError = false
@@ -372,7 +377,7 @@ function create(fx) {
     },
 
     // The one cancel: Cancel button, Escape, or the panel closing. After
-    // Authorize was sent it only asks: the outcome is relaunchd's.
+    // Authorize was sent the Relaunch window decides, not the panel.
     cancel: function () {
       if (!s.committing) return
       if (s.reduceSent && !s.resolved) {
@@ -381,10 +386,10 @@ function create(fx) {
         render()
         return
       }
+      // The Relaunch window decides; closing the panel (which focusing that
+      // window does) changes nothing.
       if (s.authorizing && !s.resolved) {
-        if (s.cancelAsked) return
-        s.cancelAsked = true
-        s.status = "Your approval was already sent. Press Escape in the system dialog to stop this change."
+        s.status = "Answer in the Relaunch window: choose No there to stop this change."
         s.statusIsError = false
         render()
         return

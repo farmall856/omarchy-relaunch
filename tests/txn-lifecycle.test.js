@@ -14,7 +14,8 @@ function harness() {
     spawnCommit: (a, mode) => log.push(["spawnCommit", a, mode]),
     writeCommit: (a, text) => log.push(["write", a, text]),
     terminate: (a, kind) => log.push(["terminate", a, kind]),
-    install: (config, okText, mode, done) => { log.push(["install", config, okText, mode]); pending.push(done) }
+    install: (config, okText, mode, done) => { log.push(["install", config, okText, mode]); pending.push(done) },
+    authorizeFinished: (outcome, text, isError) => log.push(["finished", outcome, text, isError])
   }
   const pending = []
   const t = create(fx)
@@ -84,54 +85,70 @@ test("Authorize before Prepare does nothing", () => {
   assert.equal(h.count("write"), 0)
 })
 
-test("a cancel after Authorize waits: a committed list is installed and the user told the cancel came late", () => {
+test("closing the panel after Authorize changes nothing: the Relaunch window decides", () => {
   const h = harness()
   const a = toReview(h)
   h.t.authorize()
   h.t.cancel()
   assert.equal(h.count("terminate"), 0, "the helper is left to report what relaunchd did")
   assert.equal(h.s.resolved, false)
-  assert.match(h.s.status, /system dialog/)
+  assert.match(h.s.status, /Relaunch window/)
   h.t.commitLine(a, line({ event: "committed", config: "SIGNED" }))
   assert.equal(h.count("install"), 1)
   assert.equal(h.s.outcome, "committed")
-  assert.match(h.s.notice, /cancel came after you authorized/)
 })
 
-test("a cancel after Authorize that relaunchd did not sign ends as cancelled", () => {
-  const h = harness()
-  const a = toReview(h)
-  h.t.authorize()
-  h.t.cancel()
-  h.t.commitLine(a, line({ event: "error", message: "authorize failed: AuthDenied" }))
-  assert.equal(h.count("install"), 0)
-  assert.equal(h.s.outcome, "cancelled")
-  assert.equal(h.s.status, "Cancelled.")
-})
-
-test("a denial in the system dialog is not a failure, whether or not the panel asked to cancel", () => {
+test("a refusal in the Relaunch window is not a failure, whether or not the panel closed", () => {
   const denied = line({ event: "denied", message: "It was not approved, so nothing was changed." })
-  const h = harness()
-  const a = toReview(h)
-  assert.match(h.s.status, /press Escape in the system dialog/, "said before the dialog covers the panel")
-  h.t.authorize()
-  h.t.commitLine(a, denied)
-  assert.equal(h.s.outcome, "denied")
-  assert.equal(h.s.statusIsError, false)
-  assert.equal(h.s.noticeIsError, false)
-  assert.equal(h.s.notice, "Capture open windows: It was not approved, so nothing was changed.")
-  assert.equal(h.count("install"), 0)
-  h.t.commitEnded(a, { started: true, stderr: "relaunchctl: It was not approved" })
-  assert.equal(h.s.outcome, "denied")
-  assert.equal(h.s.committing, false)
+  for (const closed of [false, true]) {
+    const h = harness()
+    const a = toReview(h)
+    assert.match(h.s.status, /Relaunch window that opens/, "said before the window covers the panel")
+    h.t.authorize()
+    if (closed) h.t.cancel()
+    h.t.commitLine(a, denied)
+    assert.equal(h.s.outcome, "denied")
+    assert.equal(h.s.statusIsError, false)
+    assert.equal(h.s.noticeIsError, false)
+    assert.equal(h.s.notice, "Capture open windows: It was not approved, so nothing was changed.")
+    assert.equal(h.count("install"), 0)
+    h.t.commitEnded(a, { started: true, stderr: "relaunchctl: It was not approved" })
+    assert.equal(h.s.outcome, "denied")
+    assert.equal(h.s.committing, false)
+  }
+})
 
-  const c = harness()
-  const b = toReview(c)
-  c.t.authorize()
-  c.t.cancel()
-  c.t.commitLine(b, denied)
-  assert.equal(c.s.outcome, "cancelled")
-  assert.equal(c.s.notice, "")
+test("the panel is told the window's outcome once it is final: applied, not confirmed, or time ran out", () => {
+  const finished = (h) => h.log.filter((e) => e[0] === "finished")
+
+  const ok = harness()
+  const a = toReview(ok)
+  ok.t.authorize()
+  ok.t.commitLine(a, line({ event: "committed", config: "SIGNED" }))
+  assert.equal(finished(ok).length, 0, "not before the signed list is saved here")
+  ok.installDone(true)
+  assert.deepEqual(finished(ok), [["finished", "committed", ok.s.status, false]])
+
+  const no = harness()
+  const b = toReview(no)
+  no.t.authorize()
+  no.t.commitLine(b, line({ event: "denied", message: "It was not approved, so nothing was changed." }))
+  assert.deepEqual(finished(no), [["finished", "denied", "It was not approved, so nothing was changed.", false]])
+  no.t.commitEnded(b, { started: true })
+  assert.equal(finished(no).length, 1, "once")
+
+  const late = harness()
+  const c = toReview(late)
+  late.t.authorize()
+  const ran = "Time ran out before the change was confirmed, so nothing was changed. Try again."
+  late.t.commitLine(c, line({ event: "error", message: ran }))
+  assert.deepEqual(finished(late), [["finished", "error", ran, true]])
+
+  const quiet = harness()
+  const d = toReview(quiet)
+  quiet.t.cancel()
+  quiet.t.commitLine(d, line({ event: "committed", config: "SIGNED" }))
+  assert.equal(finished(quiet).length, 0, "no window was opened, so nothing to report")
 })
 
 test("cancel clears the review; a late prepared after cancel is ignored", () => {

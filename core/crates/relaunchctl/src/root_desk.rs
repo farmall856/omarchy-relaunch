@@ -2,7 +2,7 @@
 
 use crate::bus::Session;
 use crate::confirm::{parse, Desk, Shown};
-use crate::screen::{run, Answer, Input, Screen};
+use crate::screen::{run, Answer, Input, Screen, Views};
 use std::io::{Read as _, Write as _};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -125,9 +125,9 @@ impl Desk for RootDesk {
         }
     }
 
-    fn confirm(&mut self, lines: &[String], shown: &[u8; 32]) -> Answer {
+    fn confirm(&mut self, views: &Views, shown: &[u8; 32]) -> Answer {
         let (rows, cols) = size();
-        let mut screen = Screen::new(lines, cols, rows);
+        let mut screen = Screen::new(views, cols, rows);
         let Ok(mut tty) = self.tty.try_clone() else {
             return Answer::No;
         };

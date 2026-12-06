@@ -437,6 +437,13 @@ Panel {
       openAuthorizeWindow: function() {
         Quickshell.execDetached(root.authorizeChangesCommand)
       },
+      // The panel closed when the Relaunch window took focus: open it again on
+      // the outcome, and say it in a notification too.
+      authorizeFinished: function(outcome, text, isError) {
+        Quickshell.execDetached(["notify-send", "--app-name=Relaunch",
+          "--urgency=" + (isError ? "critical" : "normal"), "Relaunch", text])
+        if (!root.opened) root.open()
+      },
       writeCommit: function(attempt, text) {
         var c = root.commitChild
         if (c && c.attempt === attempt && c.running) c.write(text)

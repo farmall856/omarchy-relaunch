@@ -4,11 +4,11 @@
 //! answers with the digest of the document it showed. relaunchd signs only the
 //! document with that digest, so root signs only what the user saw.
 
-use crate::screen::Answer;
+use crate::screen::{Answer, Line, Style, Views};
 use relaunch_core::{canonical_bytes, Entry, SignedConfig};
 use relaunch_shell::display::{command_text, folder_text};
 use sha2::{Digest as _, Sha256};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
 /// A waiting change as fetched: the document to be signed and the base it
@@ -72,46 +72,188 @@ pub fn escape(s: &str) -> String {
     out
 }
 
-fn entry_lines(mark: &str, e: &Entry) -> Vec<String> {
-    let float = match e.float {
+/// Width of the label column under an app's header.
+const LABEL: usize = 12;
+/// Where values start: four spaces, then the label column.
+const VALUE: usize = 4 + LABEL;
+
+fn layout(float: Option<bool>) -> &'static str {
+    match float {
         Some(true) => "floating",
         Some(false) => "tiled",
         None => "as it opens",
-    };
-    vec![
-        format!(
-            "{mark} {}  (window {}, workspace {}, {float}, {})",
-            escape(if e.label.is_empty() {
-                &e.window_class
-            } else {
-                &e.label
-            }),
-            escape(&e.window_class),
-            e.workspace,
-            if e.enabled {
-                "opens at login"
-            } else {
-                "turned off"
-            }
-        ),
-        format!("    command: {}", command_text(&e.exec).text),
-        format!("    folder:  {}", folder_text(e.cwd.as_deref())),
-        format!(
-            "    launcher: {} sha256 {}  id {} source {:?} provenance {:?}",
-            escape(&e.launcher.path),
-            escape(&e.launcher.sha256),
-            escape(&e.class),
-            e.exec_source,
-            e.provenance
-        ),
-    ]
+    }
 }
 
-/// Every line root shows: the code, every entry of the document that will be
-/// signed in full (marked new, changed or unchanged), the removed ones, and
-/// the delays. Rendered only from `shown`.
+fn at_login(enabled: bool) -> &'static str {
+    if enabled {
+        "opens at login"
+    } else {
+        "turned off"
+    }
+}
+
+fn name(e: &Entry) -> String {
+    escape(if e.label.is_empty() {
+        &e.window_class
+    } else {
+        &e.label
+    })
+}
+
+/// The first 16 hex characters of a hash, for the summary view.
+fn short(hash: &str) -> String {
+    let h: String = hash.chars().take(16).collect();
+    if h.len() < hash.len() {
+        format!("{}...", escape(&h))
+    } else {
+        escape(&h)
+    }
+}
+
+/// One signed field of an entry as shown: label, text, and whether it is
+/// on the summary view (the rest only on the full view).
+struct Field {
+    label: &'static str,
+    summary: bool,
+    text: fn(&Entry, bool) -> String,
+}
+
+const FIELDS: &[Field] = &[
+    Field {
+        label: "name",
+        summary: false,
+        text: |e, _| name(e),
+    },
+    Field {
+        label: "workspace",
+        summary: false,
+        text: |e, _| e.workspace.to_string(),
+    },
+    Field {
+        label: "layout",
+        summary: false,
+        text: |e, _| layout(e.float).into(),
+    },
+    Field {
+        label: "at login",
+        summary: false,
+        text: |e, _| at_login(e.enabled).into(),
+    },
+    Field {
+        label: "command",
+        summary: true,
+        text: |e, _| command_text(&e.exec).text,
+    },
+    Field {
+        label: "folder",
+        summary: true,
+        text: |e, _| folder_text(e.cwd.as_deref()),
+    },
+    Field {
+        label: "window",
+        summary: false,
+        text: |e, _| escape(&e.window_class),
+    },
+    Field {
+        label: "launcher",
+        summary: true,
+        text: |e, _| escape(&e.launcher.path),
+    },
+    Field {
+        label: "sha256",
+        summary: true,
+        text: |e, full| {
+            if full {
+                escape(&e.launcher.sha256)
+            } else {
+                short(&e.launcher.sha256)
+            }
+        },
+    },
+    Field {
+        label: "id",
+        summary: false,
+        text: |e, _| escape(&e.class),
+    },
+    Field {
+        label: "source",
+        summary: false,
+        text: |e, _| format!("{:?}", e.exec_source),
+    },
+    Field {
+        label: "provenance",
+        summary: false,
+        text: |e, _| format!("{:?}", e.provenance),
+    },
+];
+
+fn field_line(label: &str, value: &str) -> Line {
+    Line::hanging(Style::Plain, VALUE, format!("    {label:<LABEL$}{value}"))
+}
+
+/// A changed value: `was` or `now`, its value hanging under itself.
+fn change_line(label: &str, which: &str, value: &str) -> Line {
+    Line::hanging(
+        Style::Plain,
+        VALUE + 5,
+        format!("    {label:<LABEL$}{which:<5}{value}"),
+    )
+}
+
+fn header(style: Style, mark: &str, e: &Entry) -> Line {
+    Line::hanging(
+        style,
+        2,
+        format!(
+            "{mark:<10}{}  workspace {}, {}, {}",
+            name(e),
+            e.workspace,
+            layout(e.float),
+            at_login(e.enabled)
+        ),
+    )
+}
+
+/// An app's block: its header, then each field on the view; for a changed
+/// app every field that changed, as was / now, on either view.
+fn block(
+    out: &mut Vec<Line>,
+    style: Style,
+    mark: &str,
+    e: &Entry,
+    old: Option<&Entry>,
+    full: bool,
+) {
+    out.push(header(style, mark, e));
+    for f in FIELDS {
+        let now = (f.text)(e, full);
+        // Changed is judged on the full values, whatever the view shows.
+        match old.filter(|o| (f.text)(o, true) != (f.text)(e, true)) {
+            Some(o) => {
+                out.push(change_line(f.label, "was", &(f.text)(o, full)));
+                out.push(change_line("", "now", &now));
+            }
+            None if full || f.summary => out.push(field_line(f.label, &now)),
+            None => {}
+        }
+    }
+}
+
+fn delays(p: &SignedConfig) -> String {
+    format!(
+        "{} ms before and {} ms after each app",
+        p.pre_launch_ms, p.post_launch_ms
+    )
+}
+
+/// The whole screen for `shown`: title, check code, summary, the changes
+/// first (new, changed, removed, delays), then the unchanged apps. `full`
+/// shows every signed field of every app in full; the default shows the
+/// command, folder, launcher and a short hash, plus whatever changed.
+/// Rendered only from `shown`.
 #[must_use]
-pub fn render(shown: &Shown) -> Vec<String> {
+pub fn render(shown: &Shown, full: bool) -> Vec<Line> {
     let p = &shown.proposal;
     let old: BTreeMap<&str, &Entry> = shown
         .base
@@ -119,40 +261,130 @@ pub fn render(shown: &Shown) -> Vec<String> {
         .iter()
         .map(|e| (e.class.as_str(), e))
         .collect();
-    let mut lines = vec![
-        format!(
-            "Relaunch login list for {} (uid {}), check code {}",
-            escape(&p.user),
-            p.uid,
-            check_code(&digest(p))
+    let kept: BTreeSet<&str> = p.entries.iter().map(|e| e.class.as_str()).collect();
+    let added: Vec<&Entry> = p
+        .entries
+        .iter()
+        .filter(|e| !old.contains_key(e.class.as_str()))
+        .collect();
+    let changed: Vec<(&Entry, &Entry)> = p
+        .entries
+        .iter()
+        .filter_map(|e| {
+            old.get(e.class.as_str())
+                .filter(|o| **o != e)
+                .map(|o| (e, *o))
+        })
+        .collect();
+    let same: Vec<&Entry> = p
+        .entries
+        .iter()
+        .filter(|e| old.get(e.class.as_str()).is_some_and(|o| *o == *e))
+        .collect();
+    let removed: Vec<&Entry> = shown
+        .base
+        .entries
+        .iter()
+        .filter(|e| !kept.contains(e.class.as_str()))
+        .collect();
+    let delays_changed = delays(p) != delays(&shown.base);
+
+    let mut out = vec![
+        Line::new(
+            Style::Title,
+            format!(
+                " Relaunch: authorize changes for {} (uid {}) ",
+                escape(&p.user),
+                p.uid
+            ),
         ),
-        format!(
-            "Every app below is what will be signed. {} in the list.",
-            p.entries.len()
+        Line::new(
+            Style::Plain,
+            format!(
+                "Check code {}  (the panel shows the same code)",
+                check_code(&digest(p))
+            ),
         ),
-        String::new(),
+        Line::new(
+            Style::Plain,
+            format!(
+                "{} changed, {} new, {} removed, {} unchanged{}",
+                changed.len(),
+                added.len(),
+                removed.len(),
+                same.len(),
+                if delays_changed {
+                    "; launch delays changed"
+                } else {
+                    ""
+                }
+            ),
+        ),
+        Line::new(Style::Plain, String::new()),
+        Line::new(Style::Section, "CHANGES".into()),
     ];
-    for e in &p.entries {
-        let mark = match old.get(e.class.as_str()) {
-            None => "+ NEW    ",
-            Some(o) if *o != e => "~ CHANGED",
-            Some(_) => "  same   ",
-        };
-        lines.extend(entry_lines(mark, e));
+    if added.is_empty() && changed.is_empty() && removed.is_empty() && !delays_changed {
+        out.push(Line::new(Style::Plain, "  (none)".into()));
     }
-    let kept: std::collections::BTreeSet<&str> =
-        p.entries.iter().map(|e| e.class.as_str()).collect();
-    for e in &shown.base.entries {
-        if !kept.contains(e.class.as_str()) {
-            lines.extend(entry_lines("- REMOVED", e));
+    for e in &added {
+        block(&mut out, Style::New, "+ NEW", e, None, full);
+    }
+    for (e, o) in &changed {
+        block(&mut out, Style::Changed, "~ CHANGED", e, Some(o), full);
+    }
+    for e in &removed {
+        block(&mut out, Style::Removed, "- REMOVED", e, None, full);
+    }
+    if delays_changed {
+        out.push(Line::new(Style::Changed, "~ CHANGED Launch delays".into()));
+        out.push(change_line("delays", "was", &delays(&shown.base)));
+        out.push(change_line("", "now", &delays(p)));
+    }
+    unchanged(&mut out, &same, p, delays_changed, full);
+    out
+}
+
+/// The unchanged apps: one compact line each, or each in full.
+fn unchanged(
+    out: &mut Vec<Line>,
+    same: &[&Entry],
+    p: &SignedConfig,
+    delays_changed: bool,
+    full: bool,
+) {
+    out.push(Line::new(Style::Plain, String::new()));
+    out.push(Line::new(
+        Style::Section,
+        format!("UNCHANGED ({})", same.len()),
+    ));
+    for e in same {
+        if full {
+            block(out, Style::Dim, "  same", e, None, true);
+        } else {
+            let lead = format!("  {:<24} ws {:<3} ", name(e), e.workspace);
+            let hang = lead.chars().count();
+            out.push(Line::hanging(
+                Style::Dim,
+                hang,
+                lead + &command_text(&e.exec).text,
+            ));
         }
     }
-    lines.push(String::new());
-    lines.push(format!(
-        "Launch delays: {} ms before and {} ms after each app (were {} and {}).",
-        p.pre_launch_ms, p.post_launch_ms, shown.base.pre_launch_ms, shown.base.post_launch_ms
-    ));
-    lines
+    if !delays_changed {
+        out.push(Line::new(
+            Style::Dim,
+            format!("  Launch delays: {}", delays(p)),
+        ));
+    }
+}
+
+/// Both views of `shown`.
+#[must_use]
+pub fn views(shown: &Shown) -> Views {
+    Views {
+        normal: render(shown, false),
+        detail: render(shown, true),
+    }
 }
 
 /// The user whose change is reviewed: run as root, by sudo from that user's
@@ -179,10 +411,10 @@ pub trait Desk {
     ///
     /// relaunchd unreachable, or a change that does not parse.
     fn fetch(&mut self) -> Result<Option<Shown>, String>;
-    /// Show `lines` with relaunchd's countdown for the change whose digest
+    /// Show `views` with relaunchd's countdown for the change whose digest
     /// is `shown`, and get the person's answer, or [`Answer::Expired`] once
     /// relaunchd no longer waits for that change.
-    fn confirm(&mut self, lines: &[String], shown: &[u8; 32]) -> Answer;
+    fn confirm(&mut self, views: &Views, shown: &[u8; 32]) -> Answer;
     /// Answer relaunchd with the digest of the document that was shown.
     ///
     /// # Errors
@@ -202,7 +434,7 @@ pub fn review<D: Desk>(desk: &mut D) -> Result<bool, String> {
         .fetch()?
         .ok_or("no change is waiting for confirmation")?;
     let d = digest(&shown.proposal);
-    let yes = match desk.confirm(&render(&shown), &d) {
+    let yes = match desk.confirm(&views(&shown), &d) {
         Answer::Yes => true,
         Answer::No => false,
         Answer::Expired => return Err("time ran out".into()),
@@ -253,6 +485,7 @@ mod tests {
     struct Fake {
         fetched: Vec<Shown>,
         shown: Vec<String>,
+        views: Vec<(Views, [u8; 32])>,
         answer: Answer,
         decided: Option<([u8; 32], bool)>,
     }
@@ -264,8 +497,10 @@ mod tests {
                 Some(self.fetched.remove(0))
             })
         }
-        fn confirm(&mut self, lines: &[String], _shown: &[u8; 32]) -> Answer {
-            self.shown.extend_from_slice(lines);
+        fn confirm(&mut self, views: &Views, shown: &[u8; 32]) -> Answer {
+            self.shown
+                .extend(views.normal.iter().map(|l| l.text.clone()));
+            self.views.push((views.clone(), *shown));
             self.answer
         }
         fn decide(&mut self, d: &[u8; 32], yes: bool) -> Result<(), String> {
@@ -287,12 +522,13 @@ mod tests {
         let mut desk = Fake {
             fetched: vec![a.clone(), b],
             shown: vec![],
+            views: vec![],
             answer: Answer::Yes,
             decided: None,
         };
         assert!(review(&mut desk).unwrap());
         assert_eq!(desk.decided, Some((digest(&a.proposal), true)));
-        assert!(desk.shown.iter().any(|l| l.contains("command: firefox")));
+        assert!(desk.shown.iter().any(|l| l.contains("command     firefox")));
         assert!(!desk.shown.iter().any(|l| l.contains("curl")));
     }
 
@@ -303,6 +539,7 @@ mod tests {
                 base: empty(),
             }],
             shown: vec![],
+            views: vec![],
             answer,
             decided: None,
         }
@@ -318,30 +555,73 @@ mod tests {
         assert_eq!(late.decided, None);
     }
 
+    fn text(shown: &Shown, full: bool) -> String {
+        render(shown, full)
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     #[test]
-    fn every_signed_field_of_every_entry_is_shown() {
+    fn every_signed_field_of_every_entry_is_on_the_full_view() {
         // The signed (canonical) form of argv ["prog", "--flag", "two words"].
         let shown = Shown {
             proposal: cfg("prog --flag two\\ words"),
             base: empty(),
         };
-        let text = render(&shown).join("\n");
+        let full = text(&shown, true);
         for needle in [
-            "+ NEW",
-            "Firefox",
-            "window firefox",
-            "workspace 2",
-            "opens at login",
-            "command: prog --flag two\\ words",
-            "folder:  /home/laytonf/src",
-            "/l/relauncher-0000000000000001.desktop",
-            &"ab".repeat(32),
-            "relauncher-0000000000000001",
+            " Relaunch: authorize changes for laytonf (uid 1000) ",
+            "0 changed, 1 new, 0 removed, 0 unchanged",
+            "+ NEW     Firefox  workspace 2, as it opens, opens at login",
+            "    command     prog --flag two\\ words",
+            "    folder      /home/laytonf/src",
+            "    window      firefox",
+            "    launcher    /l/relauncher-0000000000000001.desktop",
+            &format!("    sha256      {}", "ab".repeat(32)),
+            "    id          relauncher-0000000000000001",
+            "    source      OverridesTable",
+            "    provenance  None",
             "500 ms after",
             &check_code(&digest(&shown.proposal)),
         ] {
-            assert!(text.contains(needle), "missing {needle:?} in\n{text}");
+            assert!(full.contains(needle), "missing {needle:?} in\n{full}");
         }
+    }
+
+    #[test]
+    fn the_summary_view_shows_command_folder_launcher_and_a_short_hash() {
+        let shown = Shown {
+            proposal: cfg("firefox"),
+            base: empty(),
+        };
+        let normal = text(&shown, false);
+        assert!(normal.contains("    command     firefox"), "{normal}");
+        assert!(normal.contains("    folder      /home/laytonf/src"));
+        assert!(normal.contains("    launcher    /l/relauncher-0000000000000001.desktop"));
+        assert!(normal.contains(&format!("    sha256      {}...", "ab".repeat(8))));
+        assert!(!normal.contains(&"ab".repeat(9)));
+        assert!(!normal.contains("provenance"));
+    }
+
+    #[test]
+    fn both_views_come_from_the_one_document_and_digest_that_is_answered() {
+        let mut d = desk(Answer::Yes);
+        let p = d.fetched[0].proposal.clone();
+        assert_eq!(review(&mut d), Ok(true));
+        let (views, shown) = d.views.pop().unwrap();
+        let only = Shown {
+            proposal: p.clone(),
+            base: empty(),
+        };
+        assert_eq!(views.normal, render(&only, false));
+        assert_eq!(views.detail, render(&only, true));
+        assert_eq!(shown, digest(&p));
+        assert_eq!(d.decided, Some((digest(&p), true)));
+        let code = check_code(&digest(&p));
+        assert!(views.normal.iter().any(|l| l.text.contains(&code)));
+        assert!(views.detail.iter().any(|l| l.text.contains(&code)));
     }
 
     #[test]
@@ -360,31 +640,116 @@ mod tests {
         assert!(sudo_user(0, Some("x")).is_err());
     }
 
-    #[test]
-    fn an_unchanged_app_is_marked_same() {
-        let shown = Shown {
-            proposal: cfg("firefox"),
-            base: cfg("firefox"),
-        };
-        let text = render(&shown).join("\n");
-        assert!(text.contains("  same    Firefox"), "{text}");
-        assert!(!text.contains("CHANGED"));
+    fn thirteen_apps(changed_at: usize) -> Shown {
+        let mut base = empty();
+        for n in 0..13 {
+            let mut e = cfg(&format!("app{n}")).entries[0].clone();
+            e.class = format!("relauncher-{n:016x}");
+            e.label = format!("App {n}");
+            base.entries.push(e);
+        }
+        let mut proposal = base.clone();
+        proposal.entries[changed_at].exec = "app-new --flag".into();
+        proposal.entries[changed_at].workspace = 7;
+        Shown { proposal, base }
     }
 
     #[test]
-    fn a_removed_app_and_a_change_are_marked() {
-        let mut base = cfg("old");
-        let mut gone = base.entries[0].clone();
-        gone.class = "relauncher-0000000000000002".into();
-        gone.label = "Gone".into();
-        base.entries.push(gone);
-        let shown = Shown {
-            proposal: cfg("new"),
-            base,
+    fn changes_come_first_with_was_and_now_then_the_unchanged_compactly() {
+        let shown = thirteen_apps(11);
+        let lines = render(&shown, false);
+        let t: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+        let at = |needle: &str| {
+            t.iter()
+                .position(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("{needle}\n{t:#?}"))
         };
-        let text = render(&shown).join("\n");
-        assert!(text.contains("~ CHANGED Firefox"));
-        assert!(text.contains("- REMOVED Gone"));
+        assert!(t.contains(&"1 changed, 0 new, 0 removed, 12 unchanged"));
+        assert!(
+            at("CHANGES") < at("~ CHANGED App 11") && at("~ CHANGED App 11") < at("UNCHANGED (12)")
+        );
+        assert!(at("~ CHANGED App 11  workspace 7") > 0);
+        assert_eq!(
+            t[at("    workspace   was  2") + 1],
+            "                now  7"
+        );
+        assert_eq!(
+            t[at("    command     was  app11") + 1],
+            "                now  app-new --flag"
+        );
+        assert!(at("  App 0                    ws 2   app0") > at("UNCHANGED (12)"));
+        assert_eq!(lines[at("~ CHANGED App 11")].style, Style::Changed);
+        assert_eq!(lines[at("  App 0 ")].style, Style::Dim);
+        assert!(
+            !t.iter().any(|l| l.starts_with("  App 11 ")),
+            "the changed app is not also unchanged"
+        );
+        assert_eq!(
+            t.iter().filter(|l| l.contains("launcher")).count(),
+            1,
+            "launcher detail only for the change"
+        );
+    }
+
+    #[test]
+    fn new_and_removed_apps_and_changed_delays_are_changes() {
+        let mut shown = thirteen_apps(0);
+        shown.proposal.entries.remove(5);
+        let mut added = shown.proposal.entries[0].clone();
+        added.class = "relauncher-00000000000000ff".into();
+        added.label = "Added".into();
+        shown.proposal.entries.push(added);
+        shown.proposal.post_launch_ms = 900;
+        let lines = render(&shown, false);
+        let t: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+        assert!(
+            t.contains(&"1 changed, 1 new, 1 removed, 11 unchanged; launch delays changed"),
+            "{t:#?}"
+        );
+        let style = |needle: &str| {
+            lines
+                .iter()
+                .find(|l| l.text.starts_with(needle))
+                .map(|l| l.style)
+        };
+        assert_eq!(style("+ NEW     Added"), Some(Style::New));
+        assert_eq!(style("- REMOVED App 5"), Some(Style::Removed));
+        assert_eq!(style("~ CHANGED Launch delays"), Some(Style::Changed));
+        assert!(t.contains(&"    delays      was  0 ms before and 500 ms after each app"));
+    }
+
+    #[test]
+    fn nothing_changed_says_so_and_a_hash_changed_past_the_short_form_still_shows() {
+        let same = Shown {
+            proposal: cfg("firefox"),
+            base: cfg("firefox"),
+        };
+        let t = text(&same, false);
+        assert!(t.contains("CHANGES\n  (none)"), "{t}");
+        let mut hashed = Shown {
+            proposal: cfg("firefox"),
+            base: cfg("firefox"),
+        };
+        hashed.proposal.entries[0].launcher.sha256 = format!("{}cd", "ab".repeat(31));
+        let t = text(&hashed, false);
+        assert!(t.contains("~ CHANGED Firefox"));
+        assert!(
+            t.contains("    sha256      was  abababababababab..."),
+            "{t}"
+        );
+        assert!(text(&hashed, true).contains(&format!("now  {}cd", "ab".repeat(31))));
+    }
+
+    #[test]
+    fn values_hang_under_their_column() {
+        let lines = render(&thirteen_apps(3), false);
+        for l in lines.iter().filter(|l| l.text.starts_with("    ")) {
+            let changed = l
+                .text
+                .get(VALUE..VALUE + 5)
+                .is_some_and(|w| w == "was  " || w == "now  ");
+            assert_eq!(l.hang, if changed { VALUE + 5 } else { VALUE }, "{l:?}");
+        }
     }
 
     #[test]
@@ -409,8 +774,8 @@ mod tests {
             proposal: cfg(&long),
             base: empty(),
         };
-        assert!(render(&shown)
+        assert!(render(&shown, false)
             .iter()
-            .any(|l| l.ends_with(&"x".repeat(5000))));
+            .any(|l| l.text.ends_with(&"x".repeat(5000))));
     }
 }

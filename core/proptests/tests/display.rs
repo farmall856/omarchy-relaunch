@@ -92,10 +92,28 @@ proptest! {
         // The panel's field text: the engine's execText, shown verbatim.
         let panel = relaunch_engine::edit::exec_text(&exec);
         let panel_folder = folder_text(cwd.as_deref());
-        let shown = Shown { proposal: config(&exec, cwd.clone()), base: config("", None) };
-        let lines = render(&shown);
-        prop_assert_eq!(root_line(&lines, "    command: "), panel.clone());
-        prop_assert_eq!(root_line(&lines, "    folder:  "), panel_folder.clone());
+        // New: the command and folder lines. Changed (from a different
+        // command and folder): the `now` lines.
+        let mut none = config("", None);
+        none.entries.clear();
+        let new = Shown { proposal: config(&exec, cwd.clone()), base: none };
+        let changed = Shown {
+            proposal: config(&exec, cwd.clone()),
+            base: config("other\\ command", Some("/elsewhere".into())),
+        };
+        let now = "                now  ";
+        for full in [false, true] {
+            let lines: Vec<String> = render(&new, full).into_iter().map(|l| l.text).collect();
+            prop_assert_eq!(root_line(&lines, "    command     "), panel.clone());
+            prop_assert_eq!(root_line(&lines, "    folder      "), panel_folder.clone());
+            let lines: Vec<String> = render(&changed, full).into_iter().map(|l| l.text).collect();
+            let at = lines.iter().position(|l| l.starts_with("    command     was  ")).unwrap();
+            prop_assert_eq!(lines[at + 1].strip_prefix(now), Some(panel.as_str()));
+            if cwd.is_some() {
+                let at = lines.iter().position(|l| l.starts_with("    folder      was  ")).unwrap();
+                prop_assert_eq!(lines[at + 1].strip_prefix(now), Some(panel_folder.as_str()));
+            }
+        }
         prop_assert!(!panel.chars().any(is_hidden), "{:?}", panel);
         prop_assert!(!panel_folder.chars().any(is_hidden), "{:?}", panel_folder);
     }
