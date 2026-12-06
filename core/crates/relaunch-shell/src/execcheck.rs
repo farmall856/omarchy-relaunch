@@ -153,6 +153,35 @@ fn ansi_c(it: &mut std::iter::Peekable<std::str::Chars<'_>>, cur: &mut String) -
                         }
                         char::from_u32(n & 0xff).ok_or(())?
                     }
+                    'x' | 'u' | 'U' => {
+                        // bash: up to 2, 4 or 8 hex digits; none is the letter.
+                        let max = match e {
+                            'x' => 2,
+                            'u' => 4,
+                            _ => 8,
+                        };
+                        let mut n: u32 = 0;
+                        let mut got = 0;
+                        while got < max {
+                            match it.peek().and_then(|c| c.to_digit(16)) {
+                                Some(d) => {
+                                    n = n * 16 + d;
+                                    it.next();
+                                    got += 1;
+                                }
+                                None => break,
+                            }
+                        }
+                        if got == 0 {
+                            cur.push('\\');
+                            e
+                        } else if e == 'x' && n > 0x7f {
+                            // A raw byte bash would write; not a character.
+                            return Err(());
+                        } else {
+                            char::from_u32(n).ok_or(())?
+                        }
+                    }
                     other => other,
                 };
                 cur.push(decoded);

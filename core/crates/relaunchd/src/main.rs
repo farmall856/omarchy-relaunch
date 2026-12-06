@@ -29,7 +29,8 @@ use zbus::names::BusName;
 // Request caps are shared with the client via relaunch-core (INV-5) and enforced
 // here BEFORE any parse.
 use relaunch_core::{MAX_CLASS_LEN, MAX_REDUCE_OPS, MAX_REQUEST_BYTES};
-use relaunchd::engine::{Engine, EngineError, Proposal, ReduceOp};
+use relaunchd::confirm::RootConfirm;
+use relaunchd::engine::{AuthAction, AuthRequest, Authenticator, Engine, EngineError, Proposal, ReduceOp};
 use relaunchd::polkit;
 use relaunchd::store::Store;
 use relaunchd::txn::Clock;
@@ -49,7 +50,22 @@ impl Clock for SystemClock {
     }
 }
 
-type Eng = Engine<SystemClock, polkit::PolkitAuthenticator>;
+type Eng = Engine<SystemClock, Auth>;
+
+/// Authorize waits for root's confirmation; Purge still asks polkit.
+struct Auth {
+    polkit: polkit::PolkitAuthenticator,
+    root: Arc<RootConfirm>,
+}
+
+impl Authenticator for Auth {
+    fn authorize(&self, req: AuthRequest<'_>) -> Result<bool, String> {
+        match req.action {
+            AuthAction::Authorize => self.root.wait(&req),
+            AuthAction::Purge => self.polkit.authorize(req),
+        }
+    }
+}
 
 struct Activity {
     inflight: AtomicUsize,
@@ -75,6 +91,7 @@ impl Drop for Busy {
 }
 
 struct Service {
+    confirm: Arc<RootConfirm>,
     engine: Arc<Eng>,
     activity: Arc<Activity>,
     handle: tokio::runtime::Handle,
@@ -117,6 +134,25 @@ impl Service {
         let user = relaunch_sys::account_name(uid)
             .ok_or_else(|| fdo::Error::Failed(format!("no account for uid {uid}")))?;
         Ok((uid, user, sender.as_str().to_string()))
+    }
+
+    async fn require_root(
+        conn: &zbus::Connection,
+        hdr: &zbus::message::Header<'_>,
+    ) -> fdo::Result<()> {
+        let sender = hdr
+            .sender()
+            .ok_or_else(|| fdo::Error::Failed("no sender on message".into()))?
+            .to_owned();
+        let uid = fdo::DBusProxy::new(conn)
+            .await?
+            .get_connection_unix_user(BusName::from(sender))
+            .await?;
+        if uid == 0 {
+            Ok(())
+        } else {
+            Err(fdo::Error::AccessDenied("root only".into()))
+        }
     }
 
     async fn run_blocking<T, F>(&self, f: F) -> fdo::Result<T>
@@ -233,6 +269,41 @@ impl Service {
         self.run_blocking(move |eng| eng.purge(uid, &sender)).await
     }
 
+    /// Root only: the change waiting for `uid`'s confirmation, as
+    /// `(proposal JSON, base JSON, digest)`; empty when none waits.
+    async fn pending_review(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        uid: u32,
+    ) -> fdo::Result<(Vec<u8>, Vec<u8>, Vec<u8>)> {
+        Self::require_root(conn, &hdr).await?;
+        let Some(p) = self.confirm.review(uid) else {
+            return Ok((vec![], vec![], vec![]));
+        };
+        let json = |c| serde_json::to_vec(c).map_err(|e| fdo::Error::Failed(format!("{e}")));
+        Ok((json(&p.proposal)?, json(&p.base)?, p.digest.to_vec()))
+    }
+
+    /// Root only: answer `uid`'s waiting change. `shown` is the digest of the
+    /// document root displayed; Yes signs only that document.
+    async fn decide(
+        &self,
+        #[zbus(header)] hdr: zbus::message::Header<'_>,
+        #[zbus(connection)] conn: &zbus::Connection,
+        uid: u32,
+        shown: Vec<u8>,
+        yes: bool,
+    ) -> fdo::Result<()> {
+        Self::require_root(conn, &hdr).await?;
+        let shown: [u8; 32] = shown
+            .try_into()
+            .map_err(|_| fdo::Error::InvalidArgs("digest must be 32 bytes".into()))?;
+        self.confirm
+            .decide(uid, &shown, yes)
+            .map_err(|e| fdo::Error::Failed(format!("{e:?}")))
+    }
+
     async fn has_pending(
         &self,
         #[zbus(header)] hdr: zbus::message::Header<'_>,
@@ -273,16 +344,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // runtime so the authenticator's block_on can drive it.
     let pk_conn = zbus::Connection::system().await?;
     let canceller = polkit::PolkitCanceller::new(pk_conn, handle.clone());
-    let authenticator = polkit::PolkitAuthenticator::new(canceller.clone());
+    let root = Arc::new(RootConfirm::default());
+    let authenticator = Auth {
+        polkit: polkit::PolkitAuthenticator::new(canceller.clone()),
+        root: root.clone(),
+    };
     // On invalidation (denial, disconnect, Purge) cancel exactly that check
     // (reviewer M4): the deadline passed into each check is the transaction's
     // remaining lease, so a stuck agent cannot outlive the slot.
     let hook_canceller = canceller.clone();
+    let hook_root = root.clone();
     let engine = Arc::new(
         Engine::new(Store::new(STATE_ROOT), SystemClock, authenticator).with_invalidate_hook(
             Arc::new(move |_uid, id: Option<String>| {
                 if let Some(id) = id {
                     hook_canceller.cancel_id(&id);
+                    hook_root.cancel_id(&id);
                 }
             }),
         ),
@@ -294,6 +371,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let service = Service {
         engine: engine.clone(),
+        confirm: root,
         activity: activity.clone(),
         handle,
     };

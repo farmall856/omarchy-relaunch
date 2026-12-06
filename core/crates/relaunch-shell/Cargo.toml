@@ -12,6 +12,7 @@ categories.workspace = true
 
 [dependencies]
 relaunch-sys = { path = "../relaunch-sys" }
+relaunch-desktop = { path = "../relaunch-desktop" }
 
 [lints]
 workspace = true

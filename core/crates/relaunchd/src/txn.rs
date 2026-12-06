@@ -44,6 +44,8 @@ pub struct Transaction {
     pub sender: String,
     /// Generation the base verified at; commit requires it still current.
     pub base_gen: u64,
+    /// The verified base the proposal replaces (empty when none verified).
+    pub base: SignedConfig,
     /// Proposal with its `gen` already set to `base_gen + 1` (what gets signed).
     pub proposal: SignedConfig,
     /// SHA-256 of the canonical bytes that will be signed.

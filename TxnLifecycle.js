@@ -364,8 +364,9 @@ function create(fx) {
       // check also rules out authorizing a reduce.
       if (!c || c.kind !== "commit" || !live(c.attempt) || s.review === null || s.authorizing) return
       fx.writeCommit(c.attempt, '{"decision":"authorize"}\n')
+      if (fx.openAuthorizeWindow) fx.openAuthorizeWindow()
       s.authorizing = true
-      s.status = "Confirm in the system dialog to finish, or press Escape there to cancel."
+      s.status = "Check the full list in the Relaunch window, then confirm it there."
       s.statusIsError = false
       render()
     },

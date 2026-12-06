@@ -10,7 +10,6 @@
 use std::collections::BTreeMap;
 
 use relaunch_core::{Entry, ExecSource, Proposal, Provenance};
-use relaunch_desktop::canonical_exec_string;
 use serde_json::{json, Value};
 
 use crate::compositor::{self, Window};
@@ -38,9 +37,6 @@ fn with_entry(base: &Base, entry: Entry) -> Proposal {
     }
 }
 
-/// The shell a typed command runs under, by absolute path, so nothing earlier
-/// on `PATH` can stand in for it.
-const SHELL: &str = "/usr/bin/bash";
 
 /// The window `import` pins.
 #[derive(Clone, Copy, Debug)]
@@ -218,9 +214,7 @@ pub fn set_exec(env: &Env, class: &str, exec: &str) -> Result<Value, String> {
     } else {
         stored.label.clone()
     };
-    let argv = crate::execcheck::plain_argv(exec)
-        .unwrap_or_else(|| vec![SHELL.to_owned(), "-c".to_owned(), exec.to_owned()]);
-    let exec = canonical_exec_string(&argv);
+    let exec = relaunch_shell::display::exec_from_text(exec);
     let entry = Entry {
         launcher: launcher::binding(&env.config_dir, &stored.class, &label, &exec, None)?,
         cwd: None,
@@ -265,10 +259,7 @@ pub fn set_delays(env: &Env, pre: u32, post: u32) -> Result<Value, String> {
 /// `bash -c TEXT` is TEXT, any other argv its words, quoted.
 #[must_use]
 pub fn exec_text(exec: &str) -> String {
-    match relaunch_desktop::split_canonical_exec(exec).as_slice() {
-        [shell, flag, text] if shell == SHELL && flag == "-c" => text.clone(),
-        argv => crate::shell::quote_command(argv),
-    }
+    relaunch_shell::display::command_text(exec).text
 }
 
 /// `drop --class C`: the panel's reply for a reducing change (`relaunchctl

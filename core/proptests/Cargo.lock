@@ -733,6 +733,7 @@ dependencies = [
 name = "relaunch-shell"
 version = "0.1.0"
 dependencies = [
+ "relaunch-desktop",
  "relaunch-sys",
 ]
 
@@ -749,10 +750,13 @@ dependencies = [
 name = "relaunchctl"
 version = "0.1.0"
 dependencies = [
+ "hex",
  "relaunch-core",
+ "relaunch-shell",
  "relaunch-sys",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "zbus",
 ]

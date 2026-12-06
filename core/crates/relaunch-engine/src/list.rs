@@ -206,7 +206,9 @@ fn rows(
             "windowClass": e.window_class,
             "label": if e.label.is_empty() { &e.window_class } else { &e.label },
             "exec": exec_or_guess(&e.window_class, &e.exec), "execSource": e.exec_source,
-            "execText": if stored.signed { crate::edit::exec_text(&e.exec) } else { e.exec.clone() },
+            "execText": relaunch_shell::display::command_text(&e.exec).text,
+            "execEditable": relaunch_shell::display::command_text(&e.exec).editable,
+            "cwdText": relaunch_shell::display::folder_text(e.cwd.as_deref()),
             "workspace": e.workspace, "enabled": e.enabled, "inRelaunch": true,
             "windows": open,
         }))
@@ -611,6 +613,7 @@ mod tests {
                     enabled: e.enabled,
                     label: e.label.clone(),
                     float: e.float,
+                    cwd: e.cwd.clone(),
                 })
                 .collect(),
             ..Stored::empty()

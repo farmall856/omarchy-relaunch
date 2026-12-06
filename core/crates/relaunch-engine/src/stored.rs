@@ -39,6 +39,9 @@ pub struct StoredEntry {
     /// Floating (true) or tiled (false), when known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub float: Option<bool>,
+    /// The signed working folder, when there is one; shown, never written.
+    #[serde(skip)]
+    pub cwd: Option<String>,
 }
 
 /// The stored configuration.
@@ -113,6 +116,7 @@ fn legacy_entry(v: &Value) -> Result<StoredEntry, String> {
             Some(other) => other.to_string(),
         },
         float: get("float").and_then(Value::as_bool),
+        cwd: None,
     })
 }
 
@@ -182,6 +186,7 @@ pub fn read(config_dir: &Path) -> Result<Stored, String> {
                     enabled: e.enabled,
                     label: e.label,
                     float: e.float,
+                    cwd: e.cwd,
                 })
                 .collect(),
         }),

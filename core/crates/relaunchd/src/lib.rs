@@ -20,6 +20,7 @@
     )
 )]
 
+pub mod confirm;
 pub mod diff;
 pub mod engine;
 pub mod polkit;

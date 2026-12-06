@@ -77,6 +77,52 @@ async fn failed(message: String) -> Outcome {
     Outcome::Failed(message)
 }
 
+/// Run as root through sudo: review the `SUDO_UID` user's waiting change.
+async fn authorize_changes() -> i32 {
+    if relaunch_sys::current_uid() != 0 {
+        eprintln!("authorize-changes runs only through sudo");
+        return 2;
+    }
+    let uid = match std::env::var("SUDO_UID").ok().and_then(|u| u.parse::<u32>().ok()) {
+        Some(u) if u != 0 => u,
+        _ => {
+            eprintln!("authorize-changes needs SUDO_UID: run it with sudo from your own account");
+            return 2;
+        }
+    };
+    let session = match Session::connect().await {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("cannot reach relaunchd: {e}");
+            return 1;
+        }
+    };
+    let handle = tokio::runtime::Handle::current();
+    let run = tokio::task::spawn_blocking(move || {
+        let mut desk = relaunchctl::root_desk::RootDesk::new(uid, session, handle)?;
+        relaunchctl::confirm::review(&mut desk)
+    })
+    .await;
+    match run {
+        Ok(Ok(true)) => {
+            println!("Confirmed. Relaunch is signing this list; the panel shows the result.");
+            0
+        }
+        Ok(Ok(false)) => {
+            println!("Not confirmed: nothing was signed.");
+            1
+        }
+        Ok(Err(e)) => {
+            println!("Nothing was signed: {e}");
+            1
+        }
+        Err(e) => {
+            println!("Nothing was signed: {e}");
+            1
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let mode = std::env::args().nth(1).unwrap_or_default();
@@ -87,6 +133,7 @@ async fn main() {
         "reduce" => run_reduce(&mut input, &mut out, connect).await,
         "purge" => run_purge().await,
         "status" => run_status().await,
+        "authorize-changes" => std::process::exit(authorize_changes().await),
         other => {
             diag!(
                 "relaunchctl: unknown mode ({} bytes); expected commit|reduce|purge|status",

@@ -66,7 +66,7 @@ test("INV-10: Authorize keeps the summary and diff on screen", () => {
   h.t.authorize()
   assert.deepEqual(h.s.review, { summary: "Relaunch will open this app at login:", diff: "+ added x" })
   assert.equal(h.s.authorizing, true)
-  assert.equal(h.s.status, "Confirm in the system dialog to finish, or press Escape there to cancel.")
+  assert.equal(h.s.status, "Check the full list in the Relaunch window, then confirm it there.")
 })
 
 test("repeat Authorize is a no-op, not a second decision", () => {

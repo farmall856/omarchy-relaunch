@@ -146,6 +146,12 @@ Panel {
   // A visible terminal running `script` (a constant above) with `args` as its
   // positional parameters, then its result and a pause so the output can be
   // read.
+  // The floating window where root shows the whole change and asks to sign
+  // it. The one command is fixed; nothing about the change is passed to it.
+  readonly property var authorizeChangesCommand: ["xdg-terminal-exec", "--app-id=org.omarchy.terminal",
+    "--title=Relaunch: authorize changes", "-e", "bash", "-c",
+    'sudo -p "Authorize Relaunch Changes: " /usr/lib/omarchy-relaunch/relaunch authorize-changes; '
+    + 'echo; read -r -p "Press Enter to close this window. " _']
   function coreTerminal(title, script, args) {
     return ["xdg-terminal-exec", "--app-id=org.omarchy.terminal", "--title=" + title, "-e", "bash", "-c",
       script + '; s=$?; echo; if [ "$s" -eq 0 ]; then echo "Done. Go back to the Relaunch panel."; '
@@ -427,6 +433,9 @@ Panel {
       spawnCommit: function(attempt, mode) {
         root.commitChild = commitComponent.createObject(root, { attempt: attempt, mode: mode })
         root.commitChild.running = true
+      },
+      openAuthorizeWindow: function() {
+        Quickshell.execDetached(root.authorizeChangesCommand)
       },
       writeCommit: function(attempt, text) {
         var c = root.commitChild
@@ -1497,8 +1506,10 @@ Panel {
                           // back to it. An edit is only text until authorized:
                           // Escape, collapsing the row, and any outcome but a
                           // commit put the signed value back.
-                          readonly property string saved: relaunchRow.modelData.execText
-                            || relaunchRow.modelData.exec || ""
+                          // Shown exactly as the engine wrote it: the same text
+                          // root's authorize-changes window shows. Never reformat it.
+                          readonly property string saved: relaunchRow.modelData.execText || ""
+                          readOnly: relaunchRow.modelData.execEditable === false
                           readonly property int revision: root.execRevision
                           readonly property bool rowOpen: relaunchRow.expanded
                           function revert() { text = saved }
@@ -1528,9 +1539,20 @@ Panel {
                         }
                         Chip {
                           label: "Save"
+                          visible: !execField.readOnly
                           onClicked: root.saveExec(relaunchRow.modelData.class,
                             relaunchRow.modelData.label, execField.text, execField.saved)
                         }
+                      }
+                      Text {
+                        visible: relaunchRow.expanded
+                        width: parent.width
+                        wrapMode: Text.WrapAnywhere
+                        textFormat: Text.PlainText
+                        text: "folder: " + (relaunchRow.modelData.cwdText || "")
+                        color: root.ink
+                        font.family: Style.font.family
+                        font.pixelSize: Style.font.caption
                       }
                     }
                   }

@@ -13,5 +13,6 @@
 )]
 
 pub mod argv;
+pub mod display;
 pub mod execcheck;
 pub mod shell;

@@ -28,6 +28,8 @@
 )]
 
 pub mod bus;
+pub mod confirm;
 pub mod driver;
 pub mod frame;
 pub mod protocol;
+pub mod root_desk;

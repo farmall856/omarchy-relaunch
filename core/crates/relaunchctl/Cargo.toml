@@ -21,6 +21,9 @@ path = "src/main.rs"
 [dependencies]
 relaunch-core = { path = "../relaunch-core" }
 relaunch-sys = { path = "../relaunch-sys" }
+sha2.workspace = true
+relaunch-shell = { path = "../relaunch-shell" }
+hex.workspace = true
 serde.workspace = true
 # raw_value: the proposal is forwarded as its exact bytes, so the service's strict
 # parse (not a client-side Value) sees any duplicate key (Sol #13).

@@ -36,6 +36,19 @@ pub struct AuthRequest<'a> {
     pub cancellation_id: &'a str,
     /// The transaction's remaining lease.
     pub deadline: Duration,
+    /// For Authorize: the exact document to be signed, for a root review.
+    pub review: Option<Review<'a>>,
+}
+
+/// What a root reviewer is shown: the document that will be signed, the
+/// verified base it replaces, and the digest of the bytes the signature covers.
+pub struct Review<'a> {
+    /// The proposal, exactly as it will be signed.
+    pub proposal: &'a SignedConfig,
+    /// The verified base it replaces (empty when there is none).
+    pub base: &'a SignedConfig,
+    /// [`digest_of`] the proposal.
+    pub digest: &'a [u8; 32],
 }
 
 /// The privileged operations a credential check guards.
@@ -328,6 +341,7 @@ impl<C: Clock, A: Authenticator> Engine<C, A> {
             sender: sender.to_string(),
             base_gen,
             digest,
+            base,
             proposal: cfg,
             prompt: diff.prompt,
             created_secs: self.clock.now_secs(),
@@ -369,7 +383,7 @@ impl<C: Clock, A: Authenticator> Engine<C, A> {
         // Same entropy source as the txid; a failure refuses the Authorize rather
         // than minting a predictable (all-zero) id that could collide.
         let check_id = hex::encode(new_txid().map_err(EngineError::AuthError)?);
-        let (message, deadline) = {
+        let (message, deadline, proposal, base, digest) = {
             let mut guard = plock(&cell);
             let now = self.clock.now_secs();
             let t = guard
@@ -402,7 +416,13 @@ impl<C: Clock, A: Authenticator> Engine<C, A> {
             // full timeout, so a stuck agent cannot outlive the slot.
             let elapsed = now.saturating_sub(t.created_secs);
             let remaining = t.ttl_secs.saturating_sub(elapsed).max(1);
-            (t.prompt.clone(), Duration::from_secs(remaining))
+            (
+                t.prompt.clone(),
+                Duration::from_secs(remaining),
+                t.proposal.clone(),
+                t.base.clone(),
+                t.digest,
+            )
         };
 
         // Phase 2: the human challenge, WITHOUT holding the lock.
@@ -413,6 +433,11 @@ impl<C: Clock, A: Authenticator> Engine<C, A> {
             message: &message,
             cancellation_id: &check_id,
             deadline,
+            review: Some(Review {
+                proposal: &proposal,
+                base: &base,
+                digest: &digest,
+            }),
         };
         // The check has already returned on these paths, so only free the slot;
         // do NOT fire a cancellation (the id is retired, cancelling it would
@@ -568,6 +593,7 @@ impl<C: Clock, A: Authenticator> Engine<C, A> {
             message: PURGE_MESSAGE,
             cancellation_id: &check_id,
             deadline: PURGE_DEADLINE,
+            review: None,
         };
         let answer = self.auth.authorize(req);
         let (result, cancelled) = {
