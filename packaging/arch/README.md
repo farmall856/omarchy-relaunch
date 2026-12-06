@@ -48,11 +48,6 @@ does):
     cp packaging/arch/{PKGBUILD,omarchy-relaunch.install} "$(mktemp -d)" && cd "$_"
     makepkg --syncdeps --install --rmdeps --clean
 
-`packaging/arch/test-on-postmarchy.sh` builds the WORKING TREE instead (no
-fetch, so uncommitted changes are included) into a local pacman repo. It's for
-testing on a headless Arch box: it checks that the package builds and
-installs, not that login restore works.
-
 Verify an install:
 
     pacman -Ql omarchy-relaunch | grep -E 'relaunchd|anchor.lua|policy'
