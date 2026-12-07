@@ -30,7 +30,7 @@ install="$pkgname.install"
 # The exact commit of tag v$pkgver: a moved tag cannot change what builds. The
 # release workflow builds the tagged commit; packaging/pin-release.sh writes it
 # here and in packaging/boot-tools.pin, and the gate checks the two agree.
-_commit=a894f78d7ad13f3d9020fb00a021cf4a71275f3c
+_commit=0a11553182c19aef7d3f3a8bb865f39c84ca30af
 source=("$pkgname::git+$url.git#commit=$_commit")
 sha256sums=('SKIP')
 

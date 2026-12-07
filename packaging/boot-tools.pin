@@ -5,7 +5,7 @@
 # and `sha256` name the x86_64 release package, or are all empty when there is
 # none yet: then the boot tools are built from source on every architecture.
 version=2.1.0-1
-commit=a894f78d7ad13f3d9020fb00a021cf4a71275f3c
-file=
-size=
-sha256=
+commit=0a11553182c19aef7d3f3a8bb865f39c84ca30af
+file=omarchy-relaunch-2.1.0-1-x86_64.pkg.tar.zst
+size=3853815
+sha256=549e7f4b5641b50c1ef1800e0fc487e73f2288ed5089f05501d799f716be4ef1
