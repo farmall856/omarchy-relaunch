@@ -1,0 +1,139 @@
+# A release reaches GitHub only through here. On a pushed version tag (v*), once bin/build passes on the tagged
+# commit, this pushes main and the tag to GitHub farmall856/omarchy-relaunch, fast-forward only, never forced.
+# GitHub's own .github/workflows/release.yml then builds the package and makes the draft release.
+#
+# It stops, pushing nothing, if:
+#   - the tag isn't on main, or PKGBUILD's pkgver isn't the tag;
+#   - GitHub's main has commits this repo lacks (an outside pull request merged there): bring them here first;
+#   - GitHub already has this tag at a different commit.
+# The push is atomic: main and the tag land together or not at all.
+#
+# It authenticates with RELEASE_GITHUB_DEPLOY_KEY, a write deploy key for that one GitHub repository, held as a
+# secret on this Forgejo repository only. The key is written to a 0600 file from the environment, never put on a
+# command line, never logged, and removed when the step ends. GitHub's host keys are pinned below (from
+# https://api.github.com/meta, 2026-12-18), so the push can't be redirected.
+#
+# By hand (workflow_dispatch) it takes a tag and runs as a dry run unless dry_run is unticked: every check, then
+# `git push --dry-run`, which authenticates but changes nothing.
+name: release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Version tag to release, e.g. v2.1.0"
+        type: string
+        required: true
+      dry_run:
+        description: "Check everything and authenticate, but push nothing"
+        type: boolean
+        default: true
+concurrency:
+  group: release
+  cancel-in-progress: false
+jobs:
+  release:
+    runs-on: almalinux
+    container:
+      image: archlinux:base-devel@sha256:25f10772416c8021a1a6bbdc2598c76b71645cc405335b52c02d13bdf37059a3
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      LANG: C.UTF-8
+      RELEASE_REMOTE: git@github.com:farmall856/omarchy-relaunch.git
+      RELEASE_KNOWN_HOSTS: |
+        github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
+        github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=
+    steps:
+      - name: System packages
+        run: |
+          set -euo pipefail
+          unset FORGEJO_TOKEN GITHUB_TOKEN ACTIONS_RUNTIME_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN
+          pacman -Syu --noconfirm --needed --disable-sandbox ca-certificates git openssh rust >/dev/null
+          useradd --create-home --shell /bin/bash gate
+          cargo --version
+
+      - name: Clone
+        env:
+          JOB_TOKEN: ${{ github.token }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          tag=${INPUT_TAG:-$GITHUB_REF_NAME}
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]] || { echo "not a version tag: $tag"; exit 1; }
+          echo "TAG=$tag" >>"$GITHUB_ENV"
+          # As a one-off header, never in .git/config, which project scripts can read.
+          auth=$(printf 'x:%s' "$JOB_TOKEN" | base64 -w0)
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth"
+          git clone --quiet "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" /home/gate/repo
+          git -C /home/gate/repo checkout --quiet --detach "refs/tags/$tag"
+          chown -R gate:gate /home/gate/repo
+
+      - name: Check the tag
+        run: |
+          set -euo pipefail
+          g() { runuser -u gate -- git -C /home/gate/repo "$@"; }
+          commit=$(g rev-parse "refs/tags/$TAG^{commit}")
+          g merge-base --is-ancestor "$commit" origin/main ||
+            { echo "$TAG ($commit) is not on main: a release is cut from main only"; exit 1; }
+          pkgver=$(sed -n 's/^pkgver=//p' /home/gate/repo/packaging/arch/PKGBUILD | head -n 1)
+          [[ "v$pkgver" == "$TAG" ]] || { echo "PKGBUILD pkgver $pkgver is not $TAG"; exit 1; }
+          echo "$TAG is $commit, on main; main is $(g rev-parse origin/main)"
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          unset FORGEJO_TOKEN GITHUB_TOKEN ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_RESULTS_URL
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_CACHE_URL
+          trap 'pkill -KILL -u gate || true' EXIT
+          runuser -u gate -- env -i PATH=/usr/bin:/bin HOME=/home/gate LANG=C.UTF-8 CI=true \
+            bash -c 'cd ~/repo && bin/build'
+
+      - name: Push main and the tag to GitHub
+        env:
+          DEPLOY_KEY: ${{ secrets.RELEASE_GITHUB_DEPLOY_KEY }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          pkill -KILL -u gate || true
+          [[ -n ${DEPLOY_KEY:-} ]] || { echo "RELEASE_GITHUB_DEPLOY_KEY is not set on this repository"; exit 1; }
+          ssh_dir=$(umask 077; mktemp -d)
+          trap 'rm -rf "$ssh_dir"' EXIT
+          (umask 077; printf '%s\n' "$DEPLOY_KEY" >"$ssh_dir/key"; printf '%s\n' "$RELEASE_KNOWN_HOSTS" >"$ssh_dir/known_hosts")
+          unset DEPLOY_KEY
+          export GIT_SSH_COMMAND="ssh -i $ssh_dir/key -o IdentitiesOnly=yes -o IdentityAgent=none -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$ssh_dir/known_hosts -o BatchMode=yes"
+          # From here git runs as root on a copy root owns, so nothing the build left can change what's pushed.
+          repo=$(mktemp -d)
+          git -c safe.directory=/home/gate/repo -c safe.directory=/home/gate/repo/.git \
+            clone --quiet --bare --no-local /home/gate/repo "$repo"
+          cd "$repo"
+          # The checkout's own main is origin/main as cloned; tags come along.
+          main=$(git rev-parse refs/heads/main)
+          commit=$(git rev-parse "refs/tags/$TAG^{commit}")
+          remote_main=$(git ls-remote "$RELEASE_REMOTE" refs/heads/main | cut -f1)
+          if [[ -n $remote_main ]]; then
+            if ! { git cat-file -e "$remote_main^{commit}" 2>/dev/null && git merge-base --is-ancestor "$remote_main" "$main"; }; then
+              echo "GitHub's main ($remote_main) has commits this repository lacks, perhaps a pull request merged there."
+              echo "Bring them into Forgejo's main first, then push the tag again. Nothing was pushed."
+              exit 1
+            fi
+          fi
+          # An annotated tag lists twice; the ^{} line is the commit it points at.
+          tag_lines=$(git ls-remote --tags "$RELEASE_REMOTE" "refs/tags/$TAG")
+          remote_commit=$(awk -v t="refs/tags/$TAG^{}" '$2==t{print $1}' <<<"$tag_lines")
+          [[ -n $remote_commit ]] || remote_commit=$(awk -v t="refs/tags/$TAG" '$2==t{print $1}' <<<"$tag_lines")
+          refs=("$main:refs/heads/main")
+          if [[ -z $remote_commit ]]; then
+            refs+=("refs/tags/$TAG:refs/tags/$TAG")
+          else
+            [[ $remote_commit == "$commit" ]] ||
+              { echo "GitHub already has $TAG at $remote_commit, not $commit. Nothing was pushed."; exit 1; }
+            echo "GitHub already has $TAG at $commit; only main is pushed"
+          fi
+          dry=()
+          [[ ${INPUT_DRY_RUN:-false} != true ]] || dry=(--dry-run)
+          git push --atomic --porcelain "${dry[@]}" "$RELEASE_REMOTE" "${refs[@]}"
+          echo "pushed${dry[0]:+ (dry run)}: main $main and $TAG ($commit) to $RELEASE_REMOTE"
