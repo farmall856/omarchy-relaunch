@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# What blocks a push (~/Projects/knowledge/testing.md §3): compile every Rust
+# target, nothing else. The suites are bin/gate.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export CARGO_BUILD_JOBS=4
+cd "$ROOT/core"
+exec nice -n 10 cargo build --workspace --all-targets --locked
