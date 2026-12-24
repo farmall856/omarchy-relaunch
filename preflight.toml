@@ -1,0 +1,1149 @@
+# Committed Relaunch full-mode gate configuration for preflight trial & migration review.
+# Covers every check from Relaunch's bin/gate + tests/gate.sh + tests/tla.sh +
+# 2-pass cargo-mutants (real baseline, no --baseline skip) + mutants-shell.sh +
+# docs/mutants-explained.txt + tests/install-test.sh + live-hyprland.
+schema = 1
+modules = ["rust", "shell", "tla"]
+
+[gate]
+name = "relaunch"
+base_ref = "origin/main"
+# Allow tests/gate-shim-test.sh to test the same PREFLIGHT_BIN used to invoke bin/gate (e.g. on CI).
+pass_env = ["PREFLIGHT_BIN"]
+
+[ci]
+results_owner = "ci-results"
+default_branch = "main"
+
+[tools.cargo-mutants]
+version = "27.1.0"
+
+[tools.node]
+bin = "node"
+search_dirs = [
+  "$REAL_HOME/.local/share/mise/shims",
+  "$REAL_HOME/.local/share/mise/installs/node/26.14.0/bin",
+]
+version_cmd = ["{self}", "--version"]
+version_regex = 'v(\S+)'
+
+[tools.qmllint]
+bin = "qmllint"
+
+[isolation]
+live_state_paths = ["~/.config/omarchy-relaunch", "/var/lib/omarchy-relaunch/${UID}"]
+
+[[step]]
+id = "build"
+kind = "build"
+mode = "build"
+cwd = "core"
+tools = ["rustc", "cargo"]
+workers = 4
+nice = 10
+worker_env = { CARGO_BUILD_JOBS = "{jobs}" }
+cmd = ["{tool:cargo}", "build", "--workspace", "--all-targets", "--locked"]
+
+[[step]]
+id = "isolate-guard"
+kind = "guard"
+mode = "fast"
+tools = ["rustc", "cargo", "bash"]
+workers = 4
+worker_env = { CARGO_BUILD_JOBS = "{jobs}", RUST_TEST_THREADS = "{jobs}" }
+cmd = [
+  "bash", "-euo", "pipefail", "-c",
+  '''
+  ./tests/isolate-test.sh
+  leaks="$(cd core && grep -rnE 'paths::base_dirs\(\)|BaseDirectories::new\(\)|Env::from_process\(\)' crates/*/src crates/*/tests proptests/tests \
+    | grep -vE '^crates/relaunch-sys/src/paths\.rs:|^crates/relaunch-engine/src/main\.rs:|^crates/relaunch-engine/src/env\.rs:[0-9]+:( *&relaunch_sys::paths::base_dirs\(\),| *pub fn from_process\(\)| *let mut dirs = xdg::BaseDirectories::new\(\);)' || true)"
+  [[ -z "$leaks" ]] || { printf 'a test reads the process XDG dirs:\n%s\n' "$leaks" >&2; exit 1; }
+  bare="$(cd core && grep -rn 'Env::from_vars(' crates/*/src crates/*/tests | grep -v '^crates/relaunch-engine/src/env\.rs:' || true)"
+  [[ -z "$bare" ]] || { printf 'a test uses Env::from_vars:\n%s\n' "$bare" >&2; exit 1; }
+  (cd core && cargo test -p relaunchctl --test dead_bus --quiet -- --ignored)
+  '''
+]
+
+[[step]]
+id = "gate-shim"
+kind = "guard"
+mode = "fast"
+tools = ["bash"]
+cmd = ["bash", "tests/gate-shim-test.sh"]
+verify = { must_match = 'ok gate-shim-test' }
+
+[[step]]
+id = "rust-fmt"
+use = "rust.fmt"
+cwd = "core"
+
+[[step]]
+id = "rust-clippy"
+use = "rust.lint"
+cwd = "core"
+workers = 4
+cmd = [
+  "bash", "-euo", "pipefail", "-c",
+  '''
+  cargo clippy --workspace --all-targets --all-features -- -D warnings
+  cargo clippy --workspace --all-targets -- -D warnings
+  '''
+]
+
+[[step]]
+id = "notices"
+kind = "lint"
+mode = "fast"
+tools = ["bash"]
+cmd = ["bash", "tests/check-notices.sh"]
+
+[[step]]
+id = "rust-unit"
+use = "rust.unit"
+cwd = "core"
+workers = 4
+verify = { min_count = 350 }
+
+[[step]]
+id = "rust-unit-fixtures"
+use = "rust.unit"
+cwd = "core"
+workers = 4
+cmd = ["{tool:cargo}", "test", "-p", "relaunch-engine", "--features", "fixtures", "--quiet", "--", "--test-threads", "{jobs}"]
+verify = { min_count = 100 }
+
+[[step]]
+id = "rust-proptests"
+use = "rust.property"
+mode = "fast"
+cwd = "core/proptests"
+workers = 4
+cmd = [
+  "bash", "-euo", "pipefail", "-c",
+  '''
+  cargo fmt --check
+  cargo clippy --locked --all-targets --quiet -- -D warnings
+  cargo test --locked --quiet -- --test-threads "$RUST_TEST_THREADS"
+  '''
+]
+verify = { min_count = 40 }
+
+[[step]]
+id = "fixture-oracle"
+use = "shell.fixture"
+tools = ["node"]
+env = { RELAUNCH_ENGINE = "tests/oracle/relaunch" }
+extra_args = ["tests/relaunch-test.sh"]
+
+[[step]]
+id = "fixture-rust"
+use = "shell.fixture"
+tools = ["rustc", "cargo", "node"]
+workers = 4
+worker_env = { CARGO_BUILD_JOBS = "{jobs}" }
+outputs = ["core/target/debug/relaunch"]
+cmd = [
+  "bash", "-euo", "pipefail", "-c",
+  '''
+  (cd core && cargo build -p relaunch-engine --features fixtures --quiet)
+  RELAUNCH_ENGINE="$PWD/core/target/debug/relaunch" ./tests/relaunch-test.sh
+  '''
+]
+
+[[step]]
+id = "diff-oracle"
+use = "shell.differential"
+tools = ["rustc", "cargo"]
+workers = 4
+worker_env = { CARGO_BUILD_JOBS = "{jobs}" }
+outputs = ["core/target/debug/relaunch-anchor"]
+# Tiny (~2 MB, trap-cleaned) tmpfs TMPDIR scoped only to differential.sh because
+# Relaunch's differential goldens record tmpfs readdir order (B10).
+cmd = [
+  "bash", "-euo", "pipefail", "-c",
+  '''
+  (cd core && cargo build -p relaunch-anchor --quiet)
+  d="$(mktemp -d /tmp/preflight-diff-oracle.XXXXXX)"
+  trap 'rm -rf "$d"' EXIT
+  TMPDIR="$d" ./tests/differential.sh --oracle ./tests/oracle/relaunch
+  '''
+]
+verify = { min_count = 160 }
+
+[[step]]
+id = "diff-rust"
+use = "shell.differential"
+tools = ["rustc", "cargo"]
+workers = 4
+worker_env = { CARGO_BUILD_JOBS = "{jobs}" }
+outputs = ["core/target/debug/relaunch"]
+cmd = [
+  "bash", "-euo", "pipefail", "-c",
+  '''
+  (cd core && cargo build -p relaunch-engine --features fixtures --quiet)
+  d="$(mktemp -d /tmp/preflight-diff-rust.XXXXXX)"
+  trap 'rm -rf "$d"' EXIT
+  TMPDIR="$d" ./tests/differential.sh \
+    --cases='^(install-signed|boot-|ensure-hooks|uninstall|probe-|index-dump|lookup:|capture:|resolve:|trust-|label-|propose$|list|snapshot|reload|last-boot|last-session|suite:)' \
+    ./core/target/debug/relaunch
+  '''
+]
+verify = { min_count = 150 }
+
+[[step]]
+id = "capture-and-hooks"
+use = "shell.fixture"
+tools = ["rustc", "cargo"]
+workers = 4
+worker_env = { CARGO_BUILD_JOBS = "{jobs}" }
+outputs = ["core/target/debug/relaunch"]
+cmd = [
+  "bash", "-euo", "pipefail", "-c",
+  '''
+  (cd core && cargo build -p relaunch-engine --features fixtures --quiet)
+  RELAUNCH_ENGINE="$PWD/core/target/debug/relaunch" ./tests/capture-test.sh
+  RELAUNCH_ENGINE="$PWD/core/target/debug/relaunch" ./tests/hooks-test.sh
+  '''
+]
+
+[[step]]
+id = "restore-parity"
+use = "shell.fixture"
+tools = ["rustc", "cargo"]
+workers = 4
+worker_env = { CARGO_BUILD_JOBS = "{jobs}" }
+outputs = ["core/target/debug/relaunch", "core/target/debug/relaunch-anchor"]
+cmd = [
+  "bash", "-euo", "pipefail", "-c",
+  '''
+  (cd core && cargo build -p relaunch-anchor -p relaunch-engine --features fixtures --quiet)
+  bash tests/restore-parity.sh core/target/debug/relaunch core/target/debug/relaunch-anchor
+  '''
+]
+
+[[step]]
+id = "install-release"
+use = "shell.fixture"
+mode = "fast"
+requires = ["userns"]
+tools = ["rustc", "cargo"]
+workers = 4
+worker_env = { CARGO_BUILD_JOBS = "{jobs}" }
+outputs = [
+  "core/target/release/relaunch",
+  "core/target/release/relaunch-anchor",
+  "core/target/release/relaunchctl",
+  "core/target/release/relaunchd",
+]
+cmd = [
+  "bash", "-euo", "pipefail", "-c",
+  '''
+  (cd core && cargo build --release --quiet)
+  ./tests/install-test.sh core/target/release
+  '''
+]
+
+[[step]]
+id = "pkgbuild-pin-lua-polkit"
+use = "shell.fixture"
+tools = ["rustc", "cargo", "node"]
+workers = 4
+worker_env = { CARGO_BUILD_JOBS = "{jobs}" }
+outputs = [
+  "core/target/release/relaunch",
+  "core/target/release/relaunch-anchor",
+  "core/target/release/relaunchctl",
+  "core/target/release/relaunchd",
+]
+cmd = [
+  "bash", "-euo", "pipefail", "-c",
+  '''
+  (cd core && cargo build --release --quiet)
+  ./tests/pkgbuild-test.sh
+  ./packaging/boot-tools.sh lint
+  ./tests/boot-tools-test.sh
+  unpinned="$(grep -nE '^[[:space:]]*-?[[:space:]]*uses:' .github/workflows/release.yml | { grep -vE 'uses: [^@[:space:]]+@[0-9a-f]{40}( |$)' || true; })"
+  [[ -z "$unpinned" ]] || { printf 'release.yml unpinned:\n%s\n' "$unpinned" >&2; exit 1; }
+  grep -qE '^[[:space:]]*container: [^@[:space:]]+@sha256:[0-9a-f]{64}$' .github/workflows/release.yml
+  ./tests/anchor-lua-test.sh
+  node --test tests/polkit-rule.test.js
+  '''
+]
+
+[[step]]
+id = "anchor-env-free"
+kind = "guard"
+mode = "fast"
+tools = ["rustc", "cargo", "bash"]
+workers = 4
+worker_env = { CARGO_BUILD_JOBS = "{jobs}" }
+cmd = [
+  "bash", "-euo", "pipefail", "-c",
+  '''
+  reads="$(grep -rhoE 'env::var(_os)?\("[A-Z_]+"\)' core/crates/relaunch-anchor/src | sort -u | tr '\n' ' ')"
+  [[ "$reads" == 'env::var("PATH") ' ]] || { printf 'relaunch-anchor reads: %s\n' "$reads" >&2; exit 1; }
+  (cd core && cargo build --release --quiet)
+  names="$(strings core/target/release/relaunch-anchor | { grep -oE 'RELAUNCH_[A-Z_]+|HYPRCTL' || true; } | sort -u | tr '\n' ' ')"
+  [[ -z "$names" ]] || { printf 'relaunch-anchor binary names: %s\n' "$names" >&2; exit 1; }
+  printf 'anchor env-free ok\n'
+  '''
+]
+
+[[step]]
+id = "live-hyprland"
+kind = "live"
+mode = "fast"
+requires = ["laptop", "hyprland"]
+allow_live = ["hyprland", "data_dirs", "autostart"]
+tools = ["rustc", "cargo", "bash"]
+workers = 4
+worker_env = { CARGO_BUILD_JOBS = "{jobs}" }
+cmd = [
+  "bash", "-euo", "pipefail", "-c",
+  '''
+  (cd core && cargo build -p relaunch-anchor -p relaunch-engine --features fixtures --quiet)
+  hyprctl clients -j >/dev/null || { printf 'live-hyprland: hyprctl clients -j failed (no live Hyprland session reachable)\n' >&2; exit 1; }
+  d="$(mktemp -d /tmp/preflight-diff-live.XXXXXX)"
+  trap 'rm -rf "$d"' EXIT
+  TMPDIR="$d" ./tests/differential.sh --live --cases='^live:lookup:' ./tests/oracle/relaunch ./core/target/debug/relaunch
+  ./tests/live-list.sh ./core/target/debug/relaunch
+  ./tests/restore-parity.sh --live ./core/target/debug/relaunch ./core/target/debug/relaunch-anchor
+  '''
+]
+
+[[step]]
+id = "qmllint-shellcheck-docs"
+kind = "lint"
+mode = "fast"
+tools = ["qmllint", "shellcheck", "bash"]
+cmd = [
+  "bash", "-euo", "pipefail", "-c",
+  '''
+  qmllint Panel.qml BarWidget.qml Overlay.qml
+  shellcheck relaunch bin/gate bin/gate-legacy bin/build scripts/install-preflight.sh tests/gate-shim-test.sh tests/tla.sh docs/tla/gen-cfgs.sh install.sh git-init.sh tests/gate.sh tests/check-notices.sh tests/check-docs.sh tests/capture-test.sh tests/hooks-test.sh tests/install-test.sh tests/anchor-lua-test.sh tests/live-list.sh tests/differential.sh tests/differential/world.sh tests/restore-parity.sh tests/pkgbuild-test.sh packaging/boot-tools.sh packaging/pin-release.sh tests/boot-tools-test.sh tests/isolate-test.sh tests/lib/isolate.sh tests/lib/live-state.sh tests/lib/timing.sh tests/mutants-shell.sh
+  ./tests/check-docs.sh
+  '''
+]
+
+[[step]]
+id = "tla"
+use = "tla.check"
+mode = "fast"
+# Trial 4 measured 226 s on loaded laptop; 1500 s covers ~3x slower Forgejo runner + headroom.
+timeout_secs = 1500
+verify = { min_count = 43 }
+
+[[step]]
+id = "mutants-prep"
+kind = "mutation"
+mode = "full"
+cache = "never"
+tools = ["bash"]
+# Clear stale .preflight/mutants on every fresh run (where state.json marks all
+# mutation steps pending), while preserving passed/reused pass outputs on --resume.
+cmd = [
+  "bash", "-euo", "pipefail", "-c",
+  '''
+  python3 -I - .preflight/state.json .preflight/mutants <<'PY'
+import json, pathlib, shutil, sys
+
+state_path = pathlib.Path(sys.argv[1])
+mutants_dir = pathlib.Path(sys.argv[2])
+statuses = {}
+if state_path.is_file():
+    try:
+        data = json.loads(state_path.read_text())
+        for k, v in data.get("steps", {}).items():
+            if isinstance(v, dict):
+                statuses[k] = v.get("status")
+    except Exception:
+        statuses = {}
+
+keep_default = statuses.get("mutants-default") in ("passed", "reused")
+keep_fixtures = statuses.get("mutants-fixtures") in ("passed", "reused")
+keep_shell = statuses.get("mutants-shell-and-explained") in ("passed", "reused")
+
+if not (keep_default or keep_fixtures or keep_shell):
+    shutil.rmtree(mutants_dir, ignore_errors=True)
+else:
+    if not keep_default:
+        shutil.rmtree(mutants_dir / "default", ignore_errors=True)
+    if not keep_fixtures:
+        shutil.rmtree(mutants_dir / "fixtures", ignore_errors=True)
+    if not keep_shell and mutants_dir.is_dir():
+        for child in list(mutants_dir.iterdir()):
+            if child.name in ("default", "fixtures"):
+                continue
+            if child.is_dir() and not child.is_symlink():
+                shutil.rmtree(child, ignore_errors=True)
+            else:
+                child.unlink(missing_ok=True)
+PY
+  mkdir -p .preflight/mutants
+  ln -sfn "$PWD/packaging" "$1/packaging"
+  ''',
+  "mutants-prep", "{disk_tmp}",
+]
+
+[[step]]
+id = "mutants-default"
+use = "rust.mutation"
+cwd = "core"
+workers = 3
+nice = 10
+# Trial 4 measured 205 s on loaded laptop; 1500 s covers ~3x slower Forgejo runner + headroom.
+timeout_secs = 1500
+allowed_exit_codes = [0, 2, 3]
+diff_scope = ["crates/**/*.rs", "!crates/difftool/**"]
+outputs = [
+  ".preflight/mutants/default/mutants.out/missed.txt",
+  ".preflight/mutants/default/mutants.out/timeout.txt",
+]
+cmd = [
+  "bash", "-euo", "pipefail", "-c",
+  '''
+  mutants_bin="$1"
+  diff_file="$2"
+  jobs="$3"
+  out="../.preflight/mutants/default"
+  rm -rf -- "$out"
+  mkdir -p -- "$out"
+  log="$out/cargo-mutants.log"
+  rc=0
+  "$mutants_bin" mutants \
+    --in-diff "$diff_file" \
+    --jobs "$jobs" \
+    --jobserver true \
+    --jobserver-tasks "$jobs" \
+    --no-shuffle \
+    --output "$out" >"$log" 2>&1 || rc=$?
+  cat "$log"
+  if [[ "$rc" != 0 && "$rc" != 2 && "$rc" != 3 ]]; then
+    exit "$rc"
+  fi
+  if [[ -f "$out/mutants.out/missed.txt" && -f "$out/mutants.out/timeout.txt" ]]; then
+    exit "$rc"
+  fi
+  if [[ "$rc" == 0 ]] && grep -q 'No mutants to filter' "$log"; then
+    mkdir -p -- "$out/mutants.out"
+    : >"$out/mutants.out/missed.txt"
+    : >"$out/mutants.out/timeout.txt"
+    printf 'no-mutants\n' >"$out/no-mutants.marker"
+    exit 0
+  fi
+  printf 'mutants-default: cargo-mutants exited %s without writing %s/mutants.out/{missed,timeout}.txt\n' "$rc" "$out" >&2
+  exit 1
+  ''',
+  "mutants-default", "{tool:cargo-mutants}", "{diff_file}", "{jobs}",
+]
+
+[[step]]
+id = "mutants-fixtures"
+use = "rust.mutation"
+cwd = "core"
+workers = 3
+nice = 10
+# Trial 4 measured 120 s on loaded laptop; 900 s covers ~3x slower Forgejo runner + headroom.
+timeout_secs = 900
+allowed_exit_codes = [0, 2, 3]
+diff_scope = ["crates/relaunch-engine/**/*.rs"]
+outputs = [
+  ".preflight/mutants/fixtures/mutants.out/missed.txt",
+  ".preflight/mutants/fixtures/mutants.out/timeout.txt",
+]
+cmd = [
+  "bash", "-euo", "pipefail", "-c",
+  '''
+  mutants_bin="$1"
+  diff_file="$2"
+  jobs="$3"
+  out="../.preflight/mutants/fixtures"
+  rm -rf -- "$out"
+  mkdir -p -- "$out"
+  log="$out/cargo-mutants.log"
+  rc=0
+  "$mutants_bin" mutants \
+    --in-diff "$diff_file" \
+    --jobs "$jobs" \
+    --jobserver true \
+    --jobserver-tasks "$jobs" \
+    --no-shuffle \
+    --features relaunch-engine/fixtures \
+    --file 'crates/relaunch-engine/**' \
+    --output "$out" >"$log" 2>&1 || rc=$?
+  cat "$log"
+  if [[ "$rc" != 0 && "$rc" != 2 && "$rc" != 3 ]]; then
+    exit "$rc"
+  fi
+  if [[ -f "$out/mutants.out/missed.txt" && -f "$out/mutants.out/timeout.txt" ]]; then
+    exit "$rc"
+  fi
+  if [[ "$rc" == 0 ]] && grep -q 'No mutants to filter' "$log"; then
+    mkdir -p -- "$out/mutants.out"
+    : >"$out/mutants.out/missed.txt"
+    : >"$out/mutants.out/timeout.txt"
+    printf 'no-mutants\n' >"$out/no-mutants.marker"
+    exit 0
+  fi
+  printf 'mutants-fixtures: cargo-mutants exited %s without writing %s/mutants.out/{missed,timeout}.txt\n' "$rc" "$out" >&2
+  exit 1
+  ''',
+  "mutants-fixtures", "{tool:cargo-mutants}", "{diff_file}", "{jobs}",
+]
+
+[[step]]
+id = "mutants-shell-and-explained"
+use = "rust.mutation_shell"
+cwd = "core"
+workers = 3
+nice = 10
+# Trial 4 measured 403 s on loaded laptop; 2400 s covers ~3x slower Forgejo runner + headroom.
+timeout_secs = 2400
+tools = ["node"]
+worker_env = { CARGO_BUILD_JOBS = "1", RUST_TEST_THREADS = "1", MUTANTS_BIN = "{tool:cargo-mutants}", MUTANTS_SHELL_JOBS = "{jobs}" }
+diff_scope = ["crates/**/*.rs", "!crates/difftool/**"]
+diff_format = "unified"
+cmd = [
+  "bash", "-euo", "pipefail", "-c",
+  '''
+  diff_file="$1"
+  max_workers="${MUTANTS_SHELL_JOBS:-3}"
+  if (( max_workers < 1 )); then max_workers=1; fi
+  if (( max_workers > 3 )); then max_workers=3; fi
+  out="$(realpath ../.preflight/mutants)"
+  root="$(realpath ..)"
+  # Require default missed & timeout lists unconditionally; require fixtures lists whenever
+  # the diff touches crates/relaunch-engine/ and verify fixtures was cleanly skipped (no
+  # stale directory) otherwise.
+  test -f "$out/default/mutants.out/missed.txt"
+  test -f "$out/default/mutants.out/timeout.txt"
+  fixtures_needed=0
+  if grep -qE '^(\+\+\+ b/|--- a/)crates/relaunch-engine/' "$diff_file"; then
+    fixtures_needed=1
+    test -f "$out/fixtures/mutants.out/missed.txt"
+    test -f "$out/fixtures/mutants.out/timeout.txt"
+  else
+    python3 -I - "$root/.preflight/status.json" <<'PYEOF'
+import json, pathlib, sys
+st = json.loads(pathlib.Path(sys.argv[1]).read_text())
+rec = next((s for s in st.get("steps", []) if s.get("id") == "mutants-fixtures"), None)
+if rec is None or rec.get("status") != "skipped":
+    sys.stderr.write(f"expected mutants-fixtures status=skipped for non-engine diff, got: {rec}\n")
+    sys.exit(1)
+PYEOF
+    if [[ -e "$out/fixtures" ]]; then
+      printf 'stale %s/fixtures directory present when mutants-fixtures was skipped\n' "$out" >&2
+      exit 1
+    fi
+    printf 'mutants-fixtures skipped (no changes under crates/relaunch-engine/); checking non-engine survivors only\n'
+  fi
+
+  # S5 / S-3 / SF-3 / SF-4: Relaunch's relaunch-test.sh and differential/world.sh use fixed /tmp
+  # sentinel files as command-injection canaries. Refuse to start if either already exists; once
+  # proven absent at start (sentinels_clean_before=1), report and delete any created during this
+  # run both in the normal exit path and inside parent_cleanup (covering early worker/baseline
+  # failures and TERM/INT/HUP). Caveat (SF-4): deleting a shared /tmp path could race with an
+  # overlapping un-isolated Relaunch run on the same host; the real fix belongs in Relaunch
+  # (place injection canaries inside each test's isolated workdir, not /tmp).
+  read -r -a sentinels <<<"${RL_SENTINELS:-/tmp/rl-pwned /tmp/rl-appid-pwned}"
+  sentinels_clean_before=0
+  check_sentinels_before() {
+    local s bad=0
+    for s in "${sentinels[@]}"; do
+      if [[ -e "$s" ]]; then
+        printf 'shared sentinel present before mutants-shell: %s\n' "$s" >&2
+        bad=1
+      fi
+    done
+    if (( bad != 0 )); then
+      exit 1
+    fi
+    sentinels_clean_before=1
+  }
+  cleanup_created_sentinels() {
+    (( sentinels_clean_before == 1 )) || return 0
+    local s bad=0
+    for s in "${sentinels[@]}"; do
+      if [[ -e "$s" ]]; then
+        printf 'shared sentinel created during mutants-shell (removing so future runs are not blocked): %s\n' "$s" >&2
+        rm -f -- "$s"
+        bad=1
+      fi
+    done
+    return "$bad"
+  }
+  check_sentinels_before
+
+  # Tiny (~2 MB per worker) tmpfs TMPDIR required only for Relaunch differential.sh goldens (B10).
+  # S3 & SF-3: Clean up any created sentinels and remove tmp_root FIRST on every exit path.
+  tmp_root="$(mktemp -d /tmp/preflight-msh-tmp.XXXXXX)"
+  pids=()
+  # shellcheck disable=SC2329
+  parent_cleanup() {
+    cleanup_created_sentinels || true
+    rm -rf "$tmp_root"
+    rm -rf "$out"/w* "$out/queue" "$out/claimed" "$out/results"
+  }
+  # shellcheck disable=SC2329
+  parent_abort() {
+    local p
+    for p in "${pids[@]}"; do
+      kill -TERM "$p" 2>/dev/null || true
+    done
+    wait 2>/dev/null || true
+    parent_cleanup
+    exit 143
+  }
+  trap parent_cleanup EXIT
+  trap parent_abort TERM INT HUP
+
+  missed_in() { sed -E 's/^([^:]+):[0-9]+:[0-9]+: /\1: /' "$out/$1/mutants.out/missed.txt" | LC_ALL=C.UTF-8 sort -u; }
+  if (( fixtures_needed == 1 )); then
+    { missed_in default | grep -v '^crates/relaunch-engine/' || true
+      LC_ALL=C.UTF-8 comm -12 <(missed_in default | grep '^crates/relaunch-engine/' || true) <(missed_in fixtures); } >"$out/after-cargo.txt"
+  else
+    if missed_in default | grep -q '^crates/relaunch-engine/'; then
+      printf 'unexpected crates/relaunch-engine/ mutant in default pass while fixtures was skipped\n' >&2
+      exit 1
+    fi
+    missed_in default >"$out/after-cargo.txt"
+  fi
+  grep '^crates/relaunch-engine/' "$out/after-cargo.txt" >"$out/engine-missed.txt" || true
+  grep -v '^crates/relaunch-engine/' "$out/after-cargo.txt" >"$out/non-engine-missed.txt" || true
+
+  CASES='^(install-signed|boot-|ensure-hooks|uninstall|probe-|index-dump|lookup:|capture:|resolve:|trust-|label-|propose$|list|snapshot|reload|last-boot|last-session|suite:)'
+
+  rm -rf "$out"/w* "$out/queue" "$out/claimed" "$out/results" "$out/patches"
+  mkdir -p "$out/queue" "$out/claimed" "$out/results" "$out/patches"
+
+  patch_count=0
+  if [[ -s "$out/engine-missed.txt" ]]; then
+    "${MUTANTS_BIN:?}" mutants --in-diff "$diff_file" --list --diff --json \
+      --features relaunch-engine/fixtures >"$out/mutants.json"
+    # S4: Every line in engine-missed.txt MUST match at least one patch (never silently drop as killed).
+    python3 -I - "$out/mutants.json" "$out/engine-missed.txt" "$out/patches" <<'PYEOF'
+import json, pathlib, re, sys
+bare = lambda name: re.sub(r"^([^:]+):[0-9]+:[0-9]+: ", r"\1: ", name)
+wanted = {line for line in pathlib.Path(sys.argv[2]).read_text().splitlines() if line}
+out = pathlib.Path(sys.argv[3])
+hits = [m for m in json.load(open(sys.argv[1])) if bare(m["name"]) in wanted]
+matched = {bare(m["name"]) for m in hits}
+missing = sorted(wanted - matched)
+if missing:
+    sys.stderr.write("engine-missed names with no matching patch in mutants.json:\n")
+    for m in missing:
+        sys.stderr.write(f"  {m}\n")
+    sys.exit(1)
+for i, m in enumerate(hits):
+    (out / f"{i:03d}.diff").write_text(m["diff"])
+    (out / f"{i:03d}.name").write_text(bare(m["name"]))
+PYEOF
+    for d in "$out"/patches/*.diff; do
+      [[ -e "$d" ]] || break
+      patch_count=$((patch_count + 1))
+      id="$(basename "${d%.diff}")"
+      printf 'patch\t%s\n' "$id" >"$out/queue/$(printf '%04d' "$patch_count")-patch-${id}.task"
+    done
+  fi
+
+  # M2 & S-4: difftool spawns 4 internal threads; serialize to 1 worker when core/crates/difftool
+  # exists so concurrent engine processes stay <= 4 (never 3x4=12), while giving a single worker
+  # all reserved build slots (req_jobs) for its Cargo builds.
+  req_jobs="$max_workers"
+  has_difftool=0
+  if [[ -d "$root/core/crates/difftool" ]]; then
+    has_difftool=1
+    if (( max_workers > 1 )); then max_workers=1; fi
+  fi
+
+  n_workers="$max_workers"
+  if (( patch_count == 0 )); then
+    n_workers=1
+  elif (( patch_count < n_workers )); then
+    n_workers="$patch_count"
+  fi
+
+  worker_build_jobs=1
+  if (( n_workers == 1 )); then
+    worker_build_jobs="$req_jobs"
+  fi
+
+  # R-1: Capture current kernel start-time ticks (same clock-tick unit as /proc/<pid>/stat field 22)
+  # so the reaper's path arm only matches processes started at or after the suite began.
+  proc_start_ticks() {
+    python3 -I -c 's=open("/proc/self/stat").read().rsplit(")",1)[1].split(); print(s[19])'
+  }
+
+  # S-1, SF-5, MINOR & R-1..R-3: Reap every live non-ancestor process matching EITHER:
+  #   1. PREFLIGHT_SUITE_TAG=<tag> in /proc/<pid>/environ, OR
+  #   2. /proc/<pid>/{exe,cwd} inside $wdir AND /proc/<pid>/stat starttime >= min_start_ticks
+  #      (catching `env -i` children like hooks-test.sh while sparing any pre-existing shell
+  #       or editor inspecting $wdir before the suite began).
+  # WARNING (R-1): A shell or editor opened inside $out/wN during a suite run has
+  # starttime >= suite start and WILL be killed when that suite finishes; inspect $out/wN only after the run.
+  # WARNING (R-2): Never lazily spawn a long-lived shared helper (e.g. sccache, RUSTC_WRAPPER)
+  # from inside a suite child — it would inherit PREFLIGHT_SUITE_TAG and be killed at suite exit.
+  # Start any shared daemon before run_worker so it neither carries the tag nor starts inside $wdir.
+  # Uses os.pidfd_open + signal.pidfd_send_signal (R-3) so PID reuse between scan and signal
+  # can never hit an unrelated process.
+  reap_suite_procs() {
+    local tag="$1" wdir_arg="${2:-}" min_start="${3:-0}"
+    [[ -n "$tag" || -n "$wdir_arg" ]] || return 0
+    python3 -I - "$tag" "$wdir_arg" "$min_start" <<'REAPEOF'
+import os, signal, sys, time
+
+tag = sys.argv[1]
+wdir = os.path.realpath(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2] else ""
+min_start = int(sys.argv[3]) if len(sys.argv) > 3 and sys.argv[3] else 0
+wdir_prefix = (wdir + "/") if wdir else ""
+needle = f"PREFLIGHT_SUITE_TAG={tag}".encode() if tag else b""
+
+def read_stat_info(pid):
+    try:
+        raw = open(f"/proc/{pid}/stat", "r", encoding="utf-8", errors="replace").read()
+        _, rest = raw.rsplit(")", 1)
+        fields = rest.split()
+        # After ')': fields[0]=state (3), fields[1]=ppid (4), fields[19]=starttime (22).
+        return fields[0], int(fields[1]), int(fields[19])
+    except Exception:
+        return None, None, None
+
+def ancestor_pids():
+    anc = set()
+    cur = os.getpid()
+    while cur and cur > 1 and cur not in anc:
+        anc.add(cur)
+        _, ppid, _ = read_stat_info(cur)
+        if not ppid or ppid <= 1:
+            break
+        cur = ppid
+    return anc
+
+def matches_path(p):
+    if not wdir:
+        return False
+    if p.endswith(" (deleted)"):
+        p = p[:-10]
+    return p == wdir or p.startswith(wdir_prefix)
+
+def close_targets(targets):
+    for _, fd in targets:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+def find_targets():
+    anc = ancestor_pids()
+    found = []
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        pid = int(name)
+        if pid in anc:
+            continue
+        # R-3: Open pidfd BEFORE inspecting /proc/<pid> so signaling targets this exact
+        # process instance and never hits a recycled PID.
+        try:
+            fd = os.pidfd_open(pid, 0)
+        except OSError:
+            continue
+        matched = False
+        try:
+            state, _, starttime = read_stat_info(pid)
+            if state not in (None, "Z", "X", "x"):
+                # R-2: Tag arm matches suite descendants only (never spawn shared daemons here).
+                if needle:
+                    try:
+                        with open(f"/proc/{pid}/environ", "rb") as f:
+                            if needle in f.read().split(b"\0"):
+                                matched = True
+                    except OSError:
+                        pass
+                # R-1: Path arm requires starttime >= min_start (> 0) so pre-existing processes
+                # inspecting $wdir before the suite started are never killed.
+                if not matched and wdir and min_start > 0 and starttime is not None and starttime >= min_start:
+                    for link in ("exe", "cwd"):
+                        try:
+                            if matches_path(os.readlink(f"/proc/{pid}/{link}")):
+                                matched = True
+                                break
+                        except OSError:
+                            pass
+        finally:
+            if not matched:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+        if matched:
+            found.append((pid, fd))
+    return found
+
+def has_targets():
+    t = find_targets()
+    ok = bool(t)
+    close_targets(t)
+    return ok
+
+def send_all(targets, sig):
+    try:
+        for _, fd in targets:
+            try:
+                signal.pidfd_send_signal(fd, sig)
+            except OSError:
+                pass
+    finally:
+        close_targets(targets)
+
+targets = find_targets()
+if targets:
+    send_all(targets, signal.SIGTERM)
+    deadline = time.monotonic() + 1.0
+    while time.monotonic() < deadline and has_targets():
+        time.sleep(0.05)
+    still = find_targets()
+    if still:
+        send_all(still, signal.SIGKILL)
+        kdeadline = time.monotonic() + 0.5
+        while time.monotonic() < kdeadline and has_targets():
+            time.sleep(0.05)
+        survivors = find_targets()
+        if survivors:
+            pids = [p for p, _ in survivors]
+            close_targets(survivors)
+            sys.stderr.write(f"reap_suite_procs: PIDs survived SIGKILL: {pids}\n")
+            sys.exit(1)
+REAPEOF
+  }
+
+  # SF-2: Verify the worker TMPDIR filesystem has sufficient free space and free inodes
+  # both before and after the mutant loop (floors overridable via env vars).
+  check_tmp_headroom() {
+    local phase="$1" path="$2"
+    local min_mb="${MUTANTS_SHELL_MIN_FREE_MB:-64}"
+    local min_inodes="${MUTANTS_SHELL_MIN_FREE_INODES:-1024}"
+    python3 -I - "$phase" "$path" "$min_mb" "$min_inodes" <<'STATVFS_EOF'
+import os, sys
+phase, path, min_mb, min_inodes = sys.argv[1], sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+st = os.statvfs(path)
+avail_mb = (st.f_bavail * st.f_frsize) // (1024 * 1024)
+if avail_mb < min_mb:
+    sys.stderr.write(f"TMPDIR filesystem low on free space ({phase} loop): {avail_mb} MB < {min_mb} MB on {path}\n")
+    sys.exit(1)
+if st.f_files > 0 and st.f_favail < min_inodes:
+    sys.stderr.write(f"TMPDIR filesystem low on free inodes ({phase} loop): {st.f_favail} < {min_inodes} on {path}\n")
+    sys.exit(1)
+STATVFS_EOF
+  }
+
+  run_worker() {
+    local wid="$1"
+    local wdir="$out/w${wid}"
+    local wtmp="$tmp_root/w${wid}"
+    local child_pid="" active_tag="" active_start_ticks="" worker_start_ticks="" suite_seq=0
+    worker_start_ticks="$(proc_start_ticks)"
+    export CARGO_BUILD_JOBS="$worker_build_jobs"
+    export RUST_TEST_THREADS=1
+    mkdir -p "$wdir" "$wtmp"
+
+    # S2, S-1, SF-5, S3 & R-1/R-5: Keep timeout in preflight's process group (--foreground),
+    # reap suite descendants (including env -i and reparented orphans started at/after suite start)
+    # on every suite exit or TERM/INT/HUP, surface reaper failures loudly, and remove $wtmp on exit.
+    # shellcheck disable=SC2329
+    worker_cleanup() {
+      local orig_rc=$?
+      local force_reap="${1:-0}"
+      trap - EXIT
+      if [[ -n "$child_pid" ]]; then
+        kill -TERM "$child_pid" 2>/dev/null || true
+        wait "$child_pid" 2>/dev/null || true
+        child_pid=""
+      fi
+      local reap_rc=0
+      if [[ "$force_reap" == "1" || -n "$active_tag" || "$orig_rc" -ne 0 ]]; then
+        reap_suite_procs "$active_tag" "$wdir" "${active_start_ticks:-$worker_start_ticks}" || reap_rc=$?
+      fi
+      active_tag=""
+      active_start_ticks=""
+      rm -rf "$wtmp" 2>/dev/null || true
+      if (( reap_rc != 0 )); then
+        printf 'mutants-shell worker %s cleanup reap failed (rc=%s)\n' "$wid" "$reap_rc" >&2
+        exit "$reap_rc"
+      fi
+    }
+    # shellcheck disable=SC2329
+    worker_abort() {
+      trap - EXIT TERM INT HUP
+      worker_cleanup 1
+      exit 143
+    }
+    trap worker_cleanup EXIT
+    trap worker_abort TERM INT HUP
+    check_tmp_headroom before "$wtmp"
+
+    run_suite() {
+      local out_log="$1"
+      shift
+      local rc=0
+      suite_seq=$((suite_seq + 1))
+      active_tag="pf-msh-${$}-w${wid}-${suite_seq}"
+      active_start_ticks="$(proc_start_ticks)"
+      PREFLIGHT_SUITE_TAG="$active_tag" TMPDIR="$wtmp" \
+        timeout --foreground -k 2 "${MUTANTS_SHELL_TIMEOUT:-900}" "$@" >"$out_log" 2>&1 &
+      child_pid="$!"
+      wait "$child_pid" || rc=$?
+      child_pid=""
+      # MINOR: Always reap after every suite (not only 124/137) so leaked background helpers die.
+      reap_suite_procs "$active_tag" "$wdir" "$active_start_ticks"
+      active_tag=""
+      active_start_ticks=""
+      return "$rc"
+    }
+
+    git -C "$root" ls-files -z | (cd "$root" && xargs -0 cp --parents -t "$wdir")
+
+    # M1: Unmutated compile (including difftool when present) MUST succeed per worker copy.
+    local w_difftool=""
+    if (( has_difftool == 1 )); then
+      (cd "$wdir/core" && cargo build -q -p relaunch-anchor -p difftool -p relaunch-engine --features fixtures)
+      w_difftool="$wdir/core/target/debug/difftool"
+    else
+      (cd "$wdir/core" && cargo build -q -p relaunch-anchor -p relaunch-engine --features fixtures)
+    fi
+
+    run_baseline_suites() {
+      local blog="$1" scope="$2" t
+      bfail=""
+      for t in relaunch-test.sh capture-test.sh hooks-test.sh; do
+        if ! RELAUNCH_ENGINE="$wdir/core/target/debug/relaunch" \
+            run_suite "$blog" "$wdir/tests/$t"; then
+          bfail="$t"
+          return 0
+        fi
+      done
+      if [[ "$scope" == "full" ]]; then
+        if [[ -n "$w_difftool" ]]; then
+          if ! RELAUNCH_ANCHOR_BIN="$wdir/core/target/debug/relaunch-anchor" \
+              RELAUNCH_DIFFTOOL_BIN="$w_difftool" \
+              run_suite "$blog" "$wdir/tests/differential.sh" --cases="$CASES" "$wdir/core/target/debug/relaunch"; then
+            bfail="differential.sh"
+          fi
+        else
+          if ! RELAUNCH_ANCHOR_BIN="$wdir/core/target/debug/relaunch-anchor" \
+              run_suite "$blog" "$wdir/tests/differential.sh" --cases="$CASES" "$wdir/core/target/debug/relaunch"; then
+            bfail="differential.sh"
+          fi
+        fi
+      fi
+    }
+
+    # M1 & S1: Prove THIS worker's unmutated copy passes all 4 suites before claiming any mutant.
+    local bfail=""
+    run_baseline_suites "$out/results/baseline-w${wid}.log" full
+    if [[ -n "$bfail" ]]; then
+      printf 'fail:w%s:%s\n' "$wid" "$bfail" >"$out/results/baseline-w${wid}.status"
+      : >"$out/results/baseline.failed"
+      return 0
+    fi
+    printf 'ok\n' >"$out/results/baseline-w${wid}.status"
+
+    local claimed f base kind arg id patch_file name caught reverted mbuild_log t suite_rc timed_out_suite timed_out_rc tested_patches=0
+    while true; do
+      [[ ! -f "$out/results/baseline.failed" ]] || break
+      claimed=""
+      for f in "$out/queue"/*.task; do
+        [[ -e "$f" ]] || break
+        base="${f##*/}"
+        if mv "$f" "$out/claimed/w${wid}-${base}" 2>/dev/null; then
+          claimed="$out/claimed/w${wid}-${base}"
+          break
+        fi
+      done
+      [[ -n "$claimed" ]] || break
+
+      IFS=$'\t' read -r kind arg <"$claimed"
+      if [[ "$kind" == "patch" ]]; then
+        tested_patches=$((tested_patches + 1))
+        id="$arg"
+        patch_file="$out/patches/${id}.diff"
+        name="$(cat "$out/patches/${id}.name")"
+        (cd "$wdir/core" && patch -s -p0 <"$patch_file")
+        caught=false
+        timed_out_suite=""
+        timed_out_rc=""
+        reverted=0
+        mbuild_log="$out/results/w${wid}-mut-build.log"
+        if ! (cd "$wdir/core" && cargo build -q -p relaunch-engine --features fixtures >"$mbuild_log" 2>&1); then
+          # SF-1: Revert and rebuild unmutated immediately so a transient OOM/ENOSPC/EDQUOT
+          # fails the step right away instead of scoring the mutant as caught.
+          (cd "$wdir/core" && patch -s -R -p0 <"$patch_file")
+          reverted=1
+          if ! (cd "$wdir/core" && cargo build -q -p relaunch-engine --features fixtures); then
+            printf 'mutants-shell unmutated rebuild failed immediately after mutant build error (patch %s):\n' "$id" >&2
+            tail -n 40 "$mbuild_log" >&2 || true
+            return 1
+          fi
+          caught=true
+        else
+          for t in relaunch-test.sh capture-test.sh hooks-test.sh; do
+            suite_rc=0
+            RELAUNCH_ENGINE="$wdir/core/target/debug/relaunch" \
+              run_suite /dev/null "$wdir/tests/$t" || suite_rc=$?
+            if (( suite_rc != 0 )); then
+              caught=true
+              if (( suite_rc == 124 || suite_rc == 137 )); then
+                timed_out_suite="$t"
+                timed_out_rc="$suite_rc"
+              fi
+              break
+            fi
+          done
+          if ! $caught; then
+            suite_rc=0
+            if [[ -n "$w_difftool" ]]; then
+              RELAUNCH_ANCHOR_BIN="$wdir/core/target/debug/relaunch-anchor" \
+                RELAUNCH_DIFFTOOL_BIN="$w_difftool" \
+                run_suite /dev/null "$wdir/tests/differential.sh" --cases="$CASES" "$wdir/core/target/debug/relaunch" || suite_rc=$?
+            else
+              RELAUNCH_ANCHOR_BIN="$wdir/core/target/debug/relaunch-anchor" \
+                run_suite /dev/null "$wdir/tests/differential.sh" --cases="$CASES" "$wdir/core/target/debug/relaunch" || suite_rc=$?
+            fi
+            if (( suite_rc != 0 )); then
+              caught=true
+              if (( suite_rc == 124 || suite_rc == 137 )); then
+                timed_out_suite="differential.sh"
+                timed_out_rc="$suite_rc"
+              fi
+            fi
+          fi
+        fi
+        # Revert cleanly if not already reverted in the SF-1 branch.
+        if (( reverted == 0 )); then
+          (cd "$wdir/core" && patch -s -R -p0 <"$patch_file")
+        fi
+        if [[ -n "$timed_out_suite" ]]; then
+          printf 'timeout\n' >"$out/results/patch-${id}.status"
+          printf '%s [%s, exit %s]\n' "$name" "$timed_out_suite" "$timed_out_rc" >"$out/results/patch-${id}.timeout"
+        elif $caught; then
+          printf 'caught\n' >"$out/results/patch-${id}.status"
+        else
+          printf 'missed\n' >"$out/results/patch-${id}.status"
+          printf '%s\n' "$name" >"$out/results/patch-${id}.missed"
+        fi
+      else
+        printf 'unknown task kind: %s\n' "$kind" >&2
+        return 1
+      fi
+    done
+
+    # S-2 & SF-2: After the last revert, rebuild unmutated, rerun the 3 fast baseline suites
+    # (relaunch, capture, hooks; ~17 s, skipping the ~150 s bash differential), and check TMPDIR
+    # free space/inodes so mid-run /tmp exhaustion or a broken copy still fails the step.
+    if [[ ! -f "$out/results/baseline.failed" ]] && (( tested_patches > 0 )); then
+      (cd "$wdir/core" && cargo build -q -p relaunch-engine --features fixtures)
+      run_baseline_suites "$out/results/post-baseline-w${wid}.log" fast
+      if [[ -n "$bfail" ]]; then
+        printf 'fail:w%s:%s\n' "$wid" "$bfail" >"$out/results/post-baseline-w${wid}.status"
+        : >"$out/results/baseline.failed"
+        return 0
+      fi
+      check_tmp_headroom after "$wtmp"
+      printf 'ok\n' >"$out/results/post-baseline-w${wid}.status"
+    fi
+  }
+
+  if (( patch_count > 0 )); then
+    for ((wid = 0; wid < n_workers; wid++)); do
+      run_worker "$wid" &
+      pids+=("$!")
+    done
+
+    worker_rc=0
+    for pid in "${pids[@]}"; do
+      wait "$pid" || worker_rc=1
+    done
+    if (( worker_rc != 0 )); then
+      printf 'mutants-shell worker failed\n' >&2
+      exit 1
+    fi
+
+    # M1 & SF-2: EVERY worker copy's pre-loop (4-suite) AND post-loop (3-fast-suite) baseline MUST pass.
+    for ((wid = 0; wid < n_workers; wid++)); do
+      base_status="$(cat "$out/results/baseline-w${wid}.status" 2>/dev/null || echo "missing:w${wid}")"
+      if [[ "$base_status" != "ok" ]]; then
+        printf 'mutants-shell unmutated baseline FAILED (%s)\n' "$base_status" >&2
+        if [[ -s "$out/results/baseline-w${wid}.log" ]]; then
+          tail -n 40 "$out/results/baseline-w${wid}.log" >&2 || true
+        fi
+        exit 1
+      fi
+      if [[ -f "$out/results/post-baseline-w${wid}.status" ]]; then
+        post_status="$(cat "$out/results/post-baseline-w${wid}.status")"
+        if [[ "$post_status" != "ok" ]]; then
+          printf 'mutants-shell unmutated post-loop baseline FAILED (%s)\n' "$post_status" >&2
+          if [[ -s "$out/results/post-baseline-w${wid}.log" ]]; then
+            tail -n 40 "$out/results/post-baseline-w${wid}.log" >&2 || true
+          fi
+          exit 1
+        fi
+      fi
+    done
+    printf 'mutants-shell unmutated baseline: all 4 suites passed\n'
+  else
+    printf 'mutants-shell: 0 engine survivors to test in shell suites\n'
+  fi
+
+  # S5 / SF-3: Fail if any shared injection canary sentinel appeared (also cleaned in parent_cleanup).
+  if ! cleanup_created_sentinels; then
+    exit 1
+  fi
+
+  # Every queued patch MUST have a recorded verdict (never silently drop a survivor).
+  for d in "$out"/patches/*.diff; do
+    [[ -e "$d" ]] || break
+    id="$(basename "${d%.diff}")"
+    if [[ ! -f "$out/results/patch-${id}.status" ]]; then
+      printf 'mutants-shell missing verdict for patch %s\n' "$id" >&2
+      exit 1
+    fi
+  done
+
+  { cat "$out/non-engine-missed.txt"
+    for m in "$out"/results/patch-*.missed; do
+      [[ -e "$m" ]] || break
+      cat "$m"
+    done; } | LC_ALL=C.UTF-8 sort -u >"$out/missed.txt"
+  printf 'after the shell suites: %s of %s still missed\n' "$(wc -l <"$out/missed.txt")" "$(wc -l <"$out/after-cargo.txt")"
+  unexplained="$(sed -E 's/^([^:]+):[0-9]+:[0-9]+: /\1: /' "$out/missed.txt" | LC_ALL=C.UTF-8 sort -u \
+    | LC_ALL=C.UTF-8 comm -23 - <(sed -E 's/[[:space:]]+#.*$//; /^$/d' ../docs/mutants-explained.txt | LC_ALL=C.UTF-8 sort -u) || true)"
+  if [[ -n "$unexplained" ]]; then
+    printf 'missed mutants, neither killed nor explained in docs/mutants-explained.txt:\n%s\n' "$unexplained" >&2
+    exit 1
+  fi
+  # Core SF-7: List every cargo-mutants timeout (exit 3) prominently in step output and the
+  # gate summary, counting them as caught (which mutants time out varies with load, so failing
+  # on timeouts would make the gate flaky; a hang is the tests detecting the change).
+  { sed -E 's/^([^:]+):[0-9]+:[0-9]+: /\1: /' "$out/default/mutants.out/timeout.txt"
+    if (( fixtures_needed == 1 )); then
+      sed -E 's/^([^:]+):[0-9]+:[0-9]+: /\1: /' "$out/fixtures/mutants.out/timeout.txt"
+    fi; } \
+    | sed '/^$/d' | LC_ALL=C.UTF-8 sort -u >"$out/timeouts.txt"
+  if [[ -s "$out/timeouts.txt" ]]; then
+    printf 'PREFLIGHT_NOTE: mutants that timed out (%s, counted as caught):\n' "$(wc -l <"$out/timeouts.txt")"
+    sed 's/^/PREFLIGHT_NOTE:   /' "$out/timeouts.txt"
+  fi
+  # Item 4: List shell-suite timeouts (124/137) separately and prominently; counted as caught.
+  { for tf in "$out"/results/patch-*.timeout; do
+      [[ -e "$tf" ]] || break
+      cat "$tf"
+    done; } | LC_ALL=C.UTF-8 sort -u >"$out/shell-timeouts.txt"
+  if [[ -s "$out/shell-timeouts.txt" ]]; then
+    printf 'PREFLIGHT_NOTE: shell-suite mutants that timed out (%s, counted as caught):\n' "$(wc -l <"$out/shell-timeouts.txt")"
+    sed 's/^/PREFLIGHT_NOTE:   /' "$out/shell-timeouts.txt"
+  fi
+  printf 'all survivors explained\n'
+  ''',
+  "mutants-shell-and-explained", "{diff_file}",
+]
+verify = { must_match = 'all survivors explained' }

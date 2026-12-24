@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# The repo's one gate (~/Projects/knowledge/testing.md). Exits non-zero on any
+# failure.
+#
+#   tests/gate.sh   lint, unit, property, fixture, differential and live checks
+#   tests/tla.sh    every TLC config in docs/tla against docs/tla/expected.txt
+#   cargo-mutants   on the Rust lines changed since GATE_BASE (default: the
+#                   upstream branch, else main); every missed mutant must be
+#                   killed or explained in docs/mutants-explained.txt
+#
+# Parallel tools stay at 4 workers or fewer on the laptop (testing.md): cargo
+# builds and test threads 4, TLC 2 (TLC_WORKERS), cargo-mutants 3 jobs of one
+# test thread each.
+#
+# GATE_SKIP_MUTANTS=1 skips the mutation step (say so in any report).
+# GATE_CONTEXT=push-hook (the laptop's push hook) runs the fast gate: the
+# same, without the mutation step. Run the full gate before reporting work done.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+MUTANTS_VERSION=27.1.0
+REAL_HOME="$(getent passwd "$(id -u)" | cut -d: -f6)"
+# shellcheck source=tests/lib/timing.sh
+. "$ROOT/tests/lib/timing.sh"
+# shellcheck source=tests/lib/live-state.sh
+. "$ROOT/tests/lib/live-state.sh"
+LIVE_CONFIG_BEFORE="$(live_config)" LIVE_STORE_BEFORE="$(live_store)"
+GATE_ROOT="$(mktemp -d)"
+# shellcheck source=tests/lib/isolate.sh
+. "$ROOT/tests/lib/isolate.sh"
+isolate "$GATE_ROOT"
+trap isolate_cleanup EXIT
+start=$SECONDS
+# Each step's time, kept after the run (git-ignored), even a failed one.
+mkdir -p "$ROOT/.gate-timings" && export GATE_TIMINGS="$ROOT/.gate-timings/last.tsv" && : >"$GATE_TIMINGS"
+export CARGO_BUILD_JOBS=4 RUST_TEST_THREADS=4
+
+RELAUNCH_LEGACY_GATE=1 "$ROOT/tests/gate.sh"
+
+step "TLC configs against docs/tla/expected.txt"
+"$ROOT/tests/tla.sh"
+
+step "mutation testing on changed Rust"
+# isolate() pointed the system bus and Hyprland at nothing; mutants inherit it.
+[[ "$DBUS_SYSTEM_BUS_ADDRESS" == unix:path=/nonexistent/* && "$HYPRLAND_INSTANCE_SIGNATURE" == relaunch-test-nonexistent ]] \
+  || { printf 'the gate must run mutants against a dead system bus and Hyprland\n' >&2; exit 1; }
+(cd "$ROOT/core" && cargo test -p relaunchctl --test dead_bus --quiet -- --ignored >/dev/null)
+if [[ "${GATE_CONTEXT:-}" == push-hook ]]; then
+  printf '    SKIPPED (fast gate: GATE_CONTEXT=push-hook)\n'
+elif [[ "${GATE_SKIP_MUTANTS:-}" == 1 ]]; then
+  printf '    SKIPPED (GATE_SKIP_MUTANTS=1)\n'
+else
+  base="${GATE_BASE:-}"
+  [[ -n "$base" ]] || base="$(git -C "$ROOT" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' 2>/dev/null || echo main)"
+  mb="$(git -C "$ROOT" merge-base HEAD "$base")"
+  out="$ROOT/.gate"
+  rm -rf -- "$out"
+  mkdir -p "$out/tmp"
+  git -C "$ROOT/core" diff --relative --src-prefix=a/ --dst-prefix=b/ "$mb" -- 'crates/*.rs' >"$out/changes.diff"
+  if [[ ! -s "$out/changes.diff" ]]; then
+    printf '    no Rust changed since %s (%s)\n' "$base" "${mb:0:9}"
+  else
+    mutants="${MUTANTS_BIN:-$(command -v cargo-mutants || echo "$REAL_HOME/.local/share/cargo-tools/bin/cargo-mutants")}"
+    [[ -x "$mutants" ]] || { printf 'cargo-mutants %s is not installed: cargo install --locked cargo-mutants@=%s --root ~/.local/share/cargo-tools\n' "$MUTANTS_VERSION" "$MUTANTS_VERSION" >&2; exit 1; }
+    got="$("$mutants" mutants --version | cut -d' ' -f2)"
+    [[ "$got" == "$MUTANTS_VERSION" ]] || { printf 'cargo-mutants is %s; the gate pins %s\n' "$got" "$MUTANTS_VERSION" >&2; exit 1; }
+    printf '    since %s (%s), cargo-mutants %s\n' "$base" "${mb:0:9}" "$got"
+    # The copies and their targets are large: on disk, not in the tmpfs.
+    # cargo-mutants copies core/ alone into TMPDIR; relaunchd's packaging test
+    # reads ../packaging from there, so it is linked beside the copy.
+    ln -s "$ROOT/packaging" "$out/tmp/packaging"
+    rc=0
+    # Two passes: every crate with default features, then the engine's
+    # fixtures build (its contract tests need it); a mutant counts as caught
+    # if either pass, or the shell suites, catch it.
+    for pass in default fixtures; do
+      step "mutation: cargo-mutants, $pass pass"
+      args=()
+      [[ "$pass" == fixtures ]] && args=(--features relaunch-engine/fixtures --file 'crates/relaunch-engine/**')
+      (cd "$ROOT/core" && TMPDIR="$out/tmp" RUST_TEST_THREADS=1 nice -n 10 "$mutants" mutants --in-diff "$out/changes.diff" \
+        --jobs 3 --output "$out/$pass" --no-shuffle "${args[@]}") >"$out/$pass.log" 2>&1 || rc=$?
+      # 0: all caught; 2: some missed; 3: timeouts; anything else is a broken run.
+      [[ "$rc" == 0 || "$rc" == 2 || "$rc" == 3 ]] || { printf 'cargo-mutants (%s) failed (exit %s); see %s\n' "$pass" "$rc" "$out/$pass.log" >&2; exit 1; }
+      rc=0
+      printf '    %s: %s\n' "$pass" "$(tail -1 "$out/$pass.log")"
+    done
+    missed="$out/missed.txt"
+    # An engine mutant is missed only if both builds miss it (some code is
+    # compiled differently with fixtures); every other crate is in the first.
+    missed_in() { sed -E 's/^([^:]+):[0-9]+:[0-9]+: /\1: /' "$out/$1/mutants.out/missed.txt" 2>/dev/null | sort -u || true; }
+    { missed_in default | grep -v '^crates/relaunch-engine/' || true
+      comm -12 <(missed_in default | grep '^crates/relaunch-engine/' || true) <(missed_in fixtures); } >"$out/after-cargo.txt"
+    step "mutation: the shell suites on the survivors"
+    MUTANTS_BIN="$mutants" nice -n 10 "$ROOT/tests/mutants-shell.sh" "$out/after-cargo.txt" "$out/changes.diff" "$out" >"$missed"
+    printf '    after the shell suites: %s of %s still missed\n' "$(wc -l <"$missed")" "$(wc -l <"$out/after-cargo.txt")"
+    unexplained="$(sed -E 's/^([^:]+):[0-9]+:[0-9]+: /\1: /' "$missed" 2>/dev/null | sort -u \
+      | comm -23 - <(sed -E 's/[[:space:]]+#.*$//; /^$/d' "$ROOT/docs/mutants-explained.txt" 2>/dev/null | sort -u) || true)"
+    if [[ -n "$unexplained" ]]; then
+      printf 'missed mutants, neither killed nor explained in docs/mutants-explained.txt:\n%s\n' "$unexplained" >&2
+      exit 1
+    fi
+    if [[ -s "$out/default/mutants.out/timeout.txt" ]]; then
+      printf 'mutants that timed out (counted as caught):\n' && sed 's/^/    /' "$out/default/mutants.out/timeout.txt"
+    fi
+  fi
+fi
+
+step "the live config and key store are untouched, mutants included"
+[[ "$(live_config)" == "$LIVE_CONFIG_BEFORE" ]] || { printf 'the gate changed %s\n' "$LIVE_CONFIG" >&2; exit 1; }
+[[ "$(live_store)" == "$LIVE_STORE_BEFORE" ]] || { printf 'the gate changed the key store %s\n' "$LIVE_STORE" >&2; exit 1; }
+
+step_end
+timings_table
+printf '\nbin/gate: ok in %ss\n' "$((SECONDS - start))"

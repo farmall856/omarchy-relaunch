@@ -1,0 +1,195 @@
+# Relaunch tests: bin/gate (preflight) on pushes to main, nightly at 09:25 UTC, and by hand on any branch.
+# Build to push, test in the background (Layton, 2026-12-17; ~/Projects/knowledge/testing.md): the laptop
+# checks only bin/build before a push or merge; the full gate runs here and never blocks anything.
+#
+# Steps that need this laptop's desktop skip visibly on the runner (`live-hyprland` requires laptop+hyprland).
+# Everything else runs against isolated endpoints via preflight. Mutation testing runs on changed Rust lines
+# against origin/main (or GITHUB_EVENT_BEFORE / HEAD~1 on main pushes).
+#
+# "Publish CI results" runs `preflight publish` whatever the gate did: one Forgejo issue per distinct failure
+# (on main always, elsewhere with file_issues), a ci-summary commit status, and package ci-results-relaunch
+# under the ci-results account. Project code never sees a token: the job token clones and is unset before the
+# gate, and CI_RESULTS_TOKEN is set only in the publish step, which runs as root from a root-owned copy of
+# preflight and preflight.toml after every gate-user process is killed.
+#
+# .forgejo/workflows also keeps Forgejo from running .github/workflows/release.yml, which is GitHub's.
+name: test
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "25 9 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Gate mode (full, or build for bin/build only)"
+        type: choice
+        options: [full, build]
+        default: full
+      file_issues:
+        description: "File or update Forgejo issues on failure (always on for main)"
+        type: boolean
+        default: false
+
+# Forgejo 15 ignores permissions: (kept as documentation of intended least privilege).
+permissions:
+  contents: read
+  issues: write
+  statuses: write
+
+concurrency:
+  group: test-relaunch-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: almalinux
+    container:
+      image: archlinux:base-devel@sha256:25f10772416c8021a1a6bbdc2598c76b71645cc405335b52c02d13bdf37059a3
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      LANG: C.UTF-8
+      TLA2TOOLS_VERSION: v1.7.4
+      TLA2TOOLS_SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
+      MUTANTS_VERSION: "27.1.0"
+    steps:
+      - name: System packages
+        run: |
+          set -euo pipefail
+          unset FORGEJO_TOKEN GITHUB_TOKEN ACTIONS_RUNTIME_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN
+          exec > >(tee -a /tmp/ci.log) 2>&1
+          pacman -Syu --noconfirm --needed --disable-sandbox ca-certificates curl git jq python util-linux \
+            procps-ng rust shellcheck qt6-declarative jre-openjdk-headless nodejs lua glib2 polkit >/dev/null
+          ln -sf /usr/lib/qt6/bin/qmllint /usr/local/bin/qmllint
+          useradd --create-home --shell /bin/bash gate
+          asset=$(curl -q -fsS -o /dev/null -w '%{redirect_url}' "https://github.com/tlaplus/tlaplus/releases/download/$TLA2TOOLS_VERSION/tla2tools.jar")
+          [[ $asset == https://release-assets.githubusercontent.com/* || $asset == https://objects.githubusercontent.com/* ]] ||
+            { echo "the tla2tools download pointed somewhere unexpected"; exit 1; }
+          install -d -o gate -g gate /home/gate/.local /home/gate/.local/share /home/gate/.local/share/tla
+          curl -q -fsS -o /home/gate/.local/share/tla/tla2tools.jar "$asset"
+          echo "$TLA2TOOLS_SHA256  /home/gate/.local/share/tla/tla2tools.jar" | sha256sum -c --quiet
+          chown gate:gate /home/gate/.local/share/tla/tla2tools.jar
+          cargo --version; qmllint --version; node --version; java -version 2>&1 | head -1
+
+      - name: Check this container
+        run: |
+          set -euo pipefail
+          exec > >(tee -a /tmp/ci.log) 2>&1
+          problems=()
+          bounding=$(sed -n 's/^CapBnd:\s*//p' /proc/self/status)
+          last=$(cat /proc/sys/kernel/cap_last_cap)
+          [[ $(( 16#$bounding )) != $(( (1 << (last + 1)) - 1 )) ]] || problems+=(privileged)
+          for path in /var/run/docker.sock /run/docker.sock; do [[ ! -e $path ]] || problems+=("found $path"); done
+          (( ${#problems[@]} == 0 )) || { printf 'container check: %s\n' "${problems[@]}"; exit 1; }
+          echo "container check: ok"
+          echo "user namespaces: max_user_namespaces=$(cat /proc/sys/user/max_user_namespaces 2>/dev/null || echo unknown)"
+
+      - name: Clone
+        env:
+          JOB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          auth=$(printf 'x:%s' "$JOB_TOKEN" | base64 -w0)
+          export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic $auth"
+          git clone --quiet "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" /home/gate/repo
+          git -C /home/gate/repo checkout --quiet --detach "$GITHUB_SHA"
+          chown -R gate:gate /home/gate/repo
+
+      # Before any project code runs: a root-owned preflight and preflight.toml for the publish step,
+      # whose origin is the public server URL from Forgejo Actions variable PREFLIGHT_SERVER_URL.
+      - name: Prepare the publish step
+        env:
+          PUBLIC_SERVER_URL: ${{ vars.PREFLIGHT_SERVER_URL }}
+          PREFLIGHT_REPO: ${{ vars.PREFLIGHT_REPO }}
+        run: |
+          set -euo pipefail
+          unset FORGEJO_TOKEN GITHUB_TOKEN ACTIONS_RUNTIME_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN
+          exec > >(tee -a /tmp/ci.log) 2>&1
+          [[ -n "${PUBLIC_SERVER_URL:-}" ]] || {
+            echo "Prepare the publish step: Forgejo Actions variable PREFLIGHT_SERVER_URL must be set (public server base URL for links)" >&2
+            exit 1
+          }
+          [[ -n "${PREFLIGHT_REPO:-}" ]] || {
+            echo "Prepare the publish step: Forgejo Actions variable PREFLIGHT_REPO must be set (owner/repo hosting preflight releases)" >&2
+            exit 1
+          }
+          install -d -m 0700 /root/publish
+          cp /home/gate/repo/preflight.toml /root/publish/
+          git init --quiet /root/publish
+          git -C /root/publish remote add origin "${PUBLIC_SERVER_URL%/}/$GITHUB_REPOSITORY.git"
+          PREFLIGHT_SERVER_URL="$GITHUB_SERVER_URL" PREFLIGHT_REPO="$PREFLIGHT_REPO" \
+            PREFLIGHT_INSTALL_DEST=/root/preflight/preflight /home/gate/repo/scripts/install-preflight.sh
+
+      # Full mode probes cargo-mutants up front (preflight pins MUTANTS_VERSION before diff_scope).
+      - name: Install cargo-mutants
+        if: inputs.mode != 'build'
+        run: |
+          set -euo pipefail
+          unset FORGEJO_TOKEN GITHUB_TOKEN ACTIONS_RUNTIME_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN
+          exec > >(tee -a /tmp/ci.log) 2>&1
+          runuser -u gate -- env -i PATH=/usr/bin:/bin HOME=/home/gate \
+            cargo install --quiet --locked "cargo-mutants@=$MUTANTS_VERSION" --root /home/gate/.local/share/cargo-tools
+
+      - name: Gate
+        id: gate
+        continue-on-error: true
+        env:
+          INPUT_MODE: ${{ inputs.mode }}
+          GITHUB_EVENT_BEFORE: ${{ github.event.before }}
+          PREFLIGHT_REPO: ${{ vars.PREFLIGHT_REPO }}
+        run: |
+          set -euo pipefail
+          unset FORGEJO_TOKEN GITHUB_TOKEN ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_RESULTS_URL
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_CACHE_URL
+          exec > >(tee -a /tmp/ci.log /tmp/gate-full.log) 2>&1
+          trap 'pkill -KILL -u gate || true' EXIT
+          mode=${INPUT_MODE:-full}
+          [[ $mode == full || $mode == build ]] || { echo "unknown mode: $mode"; exit 1; }
+          [[ -n "${PREFLIGHT_REPO:-}" ]] || {
+            echo "Gate: Forgejo Actions variable PREFLIGHT_REPO must be set (owner/repo hosting preflight releases)" >&2
+            exit 1
+          }
+          runuser -u gate -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/gate LANG=C.UTF-8 \
+            CI=true GATE_CONTEXT=runner GITHUB_SERVER_URL="$GITHUB_SERVER_URL" \
+            PREFLIGHT_REPO="$PREFLIGHT_REPO" \
+            GITHUB_EVENT_BEFORE="${GITHUB_EVENT_BEFORE:-}" MODE="$mode" \
+            bash -c 'set -euo pipefail; cd ~/repo
+              scripts/install-preflight.sh
+              if [[ $MODE == build ]]; then exec bin/build; fi
+              bin/gate --mode full --keep-going'
+          runuser -u gate -- git -C /home/gate/repo diff --exit-code --stat
+
+      - name: Publish CI results
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CI_RESULTS_TOKEN: ${{ secrets.CI_RESULTS_TOKEN }}
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_FILE_ISSUES: ${{ inputs.file_issues }}
+          GATE_OUTCOME: ${{ steps.gate.outcome }}
+        run: |
+          set -euo pipefail
+          pkill -KILL -u gate || true
+          [[ -x /root/preflight/preflight ]] || { echo "publish: preflight was never installed"; exit 1; }
+          [[ -e /tmp/gate-full.log ]] || echo "It failed before the gate step logged." >/tmp/gate-full.log
+          rm -rf /root/publish/.preflight
+          if [[ -d /home/gate/repo/.preflight ]]; then
+            cp -r --no-dereference /home/gate/repo/.preflight /root/publish/
+            find /root/publish/.preflight -type l -delete
+          fi
+          args=(publish --root /root/publish --owner ci-results --full-log /tmp/gate-full.log)
+          if [[ ${INPUT_MODE:-full} == build ]]; then
+            outcome=$([[ $GATE_OUTCOME == success ]] && echo success || echo failure)
+            args+=(--external-log /tmp/gate-full.log --external-outcome "$outcome" --external-suite build)
+          fi
+          [[ ${INPUT_FILE_ISSUES:-false} != true ]] || args+=(--file-issues)
+          /root/preflight/preflight "${args[@]}"
+
+      - name: Propagate gate outcome
+        if: steps.gate.outcome != 'success'
+        run: |
+          echo "gate outcome: ${{ steps.gate.outcome }}"
+          exit 1
