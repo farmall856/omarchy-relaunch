@@ -34,6 +34,13 @@ if [[ "$actual_ver" != "preflight ${PREFLIGHT_VERSION}" ]]; then
   die "version mismatch for $bin (expected 'preflight ${PREFLIGHT_VERSION}', got '${actual_ver}')"
 fi
 
+# When a tool (e.g. node) resolves to a mise shim, mise needs its real-home
+# dirs so preflight's isolated HOME/XDG_STATE_HOME does not break config trust.
+export MISE_DATA_DIR="${MISE_DATA_DIR:-$real_home/.local/share/mise}"
+export MISE_STATE_DIR="${MISE_STATE_DIR:-$real_home/.local/state/mise}"
+export MISE_CONFIG_DIR="${MISE_CONFIG_DIR:-$real_home/.config/mise}"
+export MISE_CACHE_DIR="${MISE_CACHE_DIR:-$real_home/.cache/mise}"
+
 case "${1:-}" in
   run)
     shift

@@ -8,8 +8,15 @@ modules = ["rust", "shell", "tla"]
 [gate]
 name = "relaunch"
 base_ref = "origin/main"
-# Allow tests/gate-shim-test.sh to test the same PREFLIGHT_BIN used to invoke bin/gate (e.g. on CI).
-pass_env = ["PREFLIGHT_BIN"]
+# Allow tests/gate-shim-test.sh to test the same PREFLIGHT_BIN used to invoke bin/gate (e.g. on CI),
+# and keep mise shims (e.g. node) working under preflight's isolated HOME/XDG_STATE_HOME.
+pass_env = [
+  "PREFLIGHT_BIN",
+  "MISE_DATA_DIR",
+  "MISE_STATE_DIR",
+  "MISE_CONFIG_DIR",
+  "MISE_CACHE_DIR",
+]
 
 [ci]
 results_owner = "ci-results"
