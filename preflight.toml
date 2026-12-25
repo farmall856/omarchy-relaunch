@@ -158,12 +158,17 @@ workers = 4
 worker_env = { CARGO_BUILD_JOBS = "{jobs}" }
 outputs = ["core/target/debug/relaunch-anchor"]
 # Tiny (~2 MB, trap-cleaned) tmpfs TMPDIR scoped only to differential.sh because
-# Relaunch's differential goldens record tmpfs readdir order (B10).
+# Relaunch's differential goldens record tmpfs readdir order (B10). On Docker
+# containers where /tmp is overlayfs, /dev/shm provides tmpfs.
 cmd = [
   "bash", "-euo", "pipefail", "-c",
   '''
   (cd core && cargo build -p relaunch-anchor --quiet)
-  d="$(mktemp -d /tmp/preflight-diff-oracle.XXXXXX)"
+  base=/tmp
+  if [[ "$(stat -f -c %T "$base" 2>/dev/null || true)" != tmpfs && -w /dev/shm && "$(stat -f -c %T /dev/shm 2>/dev/null || true)" == tmpfs ]]; then
+    base=/dev/shm
+  fi
+  d="$(mktemp -d "$base/preflight-diff-oracle.XXXXXX")"
   trap 'rm -rf "$d"' EXIT
   TMPDIR="$d" ./tests/differential.sh --oracle ./tests/oracle/relaunch
   '''
@@ -181,7 +186,11 @@ cmd = [
   "bash", "-euo", "pipefail", "-c",
   '''
   (cd core && cargo build -p relaunch-engine --features fixtures --quiet)
-  d="$(mktemp -d /tmp/preflight-diff-rust.XXXXXX)"
+  base=/tmp
+  if [[ "$(stat -f -c %T "$base" 2>/dev/null || true)" != tmpfs && -w /dev/shm && "$(stat -f -c %T /dev/shm 2>/dev/null || true)" == tmpfs ]]; then
+    base=/dev/shm
+  fi
+  d="$(mktemp -d "$base/preflight-diff-rust.XXXXXX")"
   trap 'rm -rf "$d"' EXIT
   TMPDIR="$d" ./tests/differential.sh \
     --cases='^(install-signed|boot-|ensure-hooks|uninstall|probe-|index-dump|lookup:|capture:|resolve:|trust-|label-|propose$|list|snapshot|reload|last-boot|last-session|suite:)' \

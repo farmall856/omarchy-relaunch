@@ -33,9 +33,13 @@ LEGACY_HOOK='local _c = os.getenv("XDG_CONFIG_HOME"); if _c == nil or _c == "" t
 cat >"$WORKDIR/inner.sh" <<'EOF'
 set -euo pipefail
 S="$1" REL="$2" ROOT="$3" FAULT="$4"
+# Keep overlayfs upperdir/workdir on a private tmpfs so the test works inside
+# containers whose root filesystem is already overlayfs.
+mkdir -p "$S/ov"
+mount -t tmpfs -o mode=0755 tmpfs "$S/ov"
 for d in lib share; do
-  mkdir -p "$S/$d-up" "$S/$d-work"; chmod 0755 "$S/$d-up"
-  mount -t overlay overlay -o "lowerdir=/usr/$d,upperdir=$S/$d-up,workdir=$S/$d-work" "/usr/$d"
+  mkdir -p "$S/ov/$d-up" "$S/ov/$d-work"; chmod 0755 "$S/ov/$d-up"
+  mount -t overlay overlay -o "lowerdir=/usr/$d,upperdir=$S/ov/$d-up,workdir=$S/ov/$d-work" "/usr/$d"
   mkdir -p "/usr/$d/omarchy-relaunch"
   mount -t tmpfs -o mode=0755 tmpfs "/usr/$d/omarchy-relaunch"
 done
@@ -58,6 +62,7 @@ rc=0
 env -i DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent/relaunch-test-bus HYPRLAND_INSTANCE_SIGNATURE=relaunch-test-nonexistent HOME="$S/home" PATH=/usr/bin:/bin bash "$ROOT/install.sh" >"$S/out" 2>&1 || rc=$?
 echo "$rc" >"$S/rc"
 (cd /usr && find lib/omarchy-relaunch share/omarchy-relaunch -mindepth 1 | sort | tr '\n' ' ') >"$S/core"
+(cd "$S/ov" && find lib-up share-up -mindepth 1 | { grep -vxE '(lib|share)-up/omarchy-relaunch' || true; } | sort | tr '\n' ' ') >"$S/extra"
 EOF
 
 # scenario <name> <fault>: a fresh namespace over a home holding a legacy install.
@@ -99,7 +104,7 @@ for f in manifest.json BarWidget.qml Panel.qml Overlay.qml TxnLifecycle.js CoreI
 done
 [[ ! -e "$S/pwned" ]] || fail "install.sh ran the user's legacy loader"
 grep -qF "$ANCHOR_LUA" "$S/out" || fail "install.sh must report the anchor wiring: $(cat "$S/out")"
-extra="$(find "$S/lib-up" "$S/share-up" -mindepth 1 | sed "s#^$S/##" | { grep -vxE '(lib|share)-up/omarchy-relaunch' || true; } | sort | tr '\n' ' ')"
+extra="$(cat "$S/extra")"
 [[ -z "$extra" ]] || fail "install.sh wrote into the system directories: $extra"
 [[ "$(cat "$S/core")" == 'lib/omarchy-relaunch/relaunch lib/omarchy-relaunch/relaunch-anchor lib/omarchy-relaunch/relaunchctl share/omarchy-relaunch/anchor.lua ' ]] \
   || fail "install.sh wrote into the core directories: $(cat "$S/core")"

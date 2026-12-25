@@ -282,6 +282,9 @@ observe() { # observe <engine> <case-json> <outfile> ; fixture mode
     RELAUNCH_AUTOSTART="$sb/hypr/autostart.lua" RELAUNCH_HYPRLAND_LUA="$sb/hypr/hyprland.lua"
     RELAUNCH_HYPR_CONF="$sb/hypr/hyprland.conf" RELAUNCH_PLUGIN_DIR="$sb/plugin" PREFIX="$sb/prefix"
   )
+  if ! $live && ! jq -e '(.env // {}) | has("PATH")' <<<"$case" >/dev/null; then
+    env+=(PATH="${PATH}:$WORK/path-fixtures")
+  fi
   # Per-case overrides; tokens: @W sandbox, @NOLAUNCHER / @GTKONLY PATH dirs.
   local kv
   local -a unset=()
@@ -333,6 +336,13 @@ for f in /usr/bin/*; do
   mkdir -p "$WORK/path-none" && ln -s "$f" "$WORK/path-none/"
 done
 cp -a "$WORK/path-none" "$WORK/path-gtk" && ln -s /usr/bin/gtk-launch "$WORK/path-gtk/"
+# Fixture-only fallback stubs for commands world.sh's fixtures expect to resolve
+# on PATH (execOk: true) even in minimal containers without desktop apps installed.
+mkdir -p "$WORK/path-fixtures"
+for cmd in xdg-terminal-exec herdr; do
+  printf '#!/bin/sh\nexit 0\n' >"$WORK/path-fixtures/$cmd"
+  chmod +x "$WORK/path-fixtures/$cmd"
+done
 
 W0="$WORK/world0"
 "$DIFF_DIR/world.sh" "$W0"

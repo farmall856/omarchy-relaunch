@@ -62,7 +62,7 @@ jobs:
           unset FORGEJO_TOKEN GITHUB_TOKEN ACTIONS_RUNTIME_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN
           exec > >(tee -a /tmp/ci.log) 2>&1
           pacman -Syu --noconfirm --needed --disable-sandbox ca-certificates curl git jq python util-linux \
-            procps-ng rust shellcheck qt6-declarative jre-openjdk-headless nodejs lua glib2 polkit >/dev/null
+            procps-ng rust shellcheck qt6-declarative jre-openjdk-headless nodejs lua54 luajit glib2 gtk3 polkit >/dev/null
           ln -sf /usr/lib/qt6/bin/qmllint /usr/local/bin/qmllint
           useradd --create-home --shell /bin/bash gate
           asset=$(curl -q -fsS -o /dev/null -w '%{redirect_url}' "https://github.com/tlaplus/tlaplus/releases/download/$TLA2TOOLS_VERSION/tla2tools.jar")
@@ -123,8 +123,10 @@ jobs:
           PREFLIGHT_SERVER_URL="$GITHUB_SERVER_URL" PREFLIGHT_REPO="$PREFLIGHT_REPO" \
             PREFLIGHT_INSTALL_DEST=/root/preflight/preflight /home/gate/repo/scripts/install-preflight.sh
 
-      # Full mode probes cargo-mutants up front (preflight pins MUTANTS_VERSION before diff_scope).
-      - name: Install cargo-mutants
+      # Full mode probes cargo-mutants up front (preflight pins MUTANTS_VERSION before diff_scope)
+      # and checks notices via `cargo metadata --locked --offline`, which requires every crate in
+      # core/Cargo.lock (including non-Linux/optional entries) to be cached in CARGO_HOME.
+      - name: Install cargo-mutants and fetch Cargo dependencies
         if: inputs.mode != 'build'
         run: |
           set -euo pipefail
@@ -132,6 +134,8 @@ jobs:
           exec > >(tee -a /tmp/ci.log) 2>&1
           runuser -u gate -- env -i PATH=/usr/bin:/bin HOME=/home/gate \
             cargo install --quiet --locked "cargo-mutants@=$MUTANTS_VERSION" --root /home/gate/.local/share/cargo-tools
+          runuser -u gate -- env -i PATH=/usr/bin:/bin HOME=/home/gate \
+            bash -c 'set -euo pipefail; cd ~/repo/core && cargo fetch --locked'
 
       - name: Gate
         id: gate

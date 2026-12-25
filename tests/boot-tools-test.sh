@@ -84,7 +84,7 @@ t() {
   local c="$W/case$n" status=0
   n=$((n + 1))
   mkdir -p "$c"
-  cp -r "$ROOT/packaging" "$c/"
+  cp -R "$ROOT/packaging" "$c/"
   [[ "$pin" == - ]] || printf '%b' "$pin" >"$c/packaging/boot-tools.pin"
   : >"$c/log"
   mkdir -p "$c/root"

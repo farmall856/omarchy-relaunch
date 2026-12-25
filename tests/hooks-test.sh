@@ -266,7 +266,7 @@ grep -qx '  exec "$ENGINE" "$@"' "$SHIM" || fail "the shim must exec the engine 
 # Up to the exec it reads no environment; its teardown, which runs only without
 # an engine, finds this user's files through HOME and XDG_CONFIG_HOME alone.
 # shellcheck disable=SC2016 # the shim's literal source text
-sed '/^  exec "\$ENGINE"/q' "$SHIM" | grep -qE '\$\{?(RELAUNCH|PATH|HOME|PREFIX|XDG)' \
+grep -qE '\$\{?(RELAUNCH|PATH|HOME|PREFIX|XDG)' < <(sed '/^  exec "\$ENGINE"/q' "$SHIM") \
   && fail "the shim must not consult the environment to run the engine"
 # Every variable it names is its own, or one of those two.
 # shellcheck disable=SC2016 # the shim's literal source text
