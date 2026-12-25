@@ -47,10 +47,17 @@ $live && [[ -z "$ENGINE_B" ]] && { printf -- '--live needs two engines\n' >&2; e
 [[ -x "$ANCHOR_BIN" ]] || { printf 'build the anchor first: %s\n' "$ANCHOR_BIN" >&2; exit 2; }
 
 WORK="$(mktemp -d)"
+# Executable stubs (fake hyprctl, fixture PATH commands) live under /tmp so
+# differential.sh still works when TMPDIR is on a noexec tmpfs (e.g. Docker's /dev/shm).
+EXEC_DIR="$(mktemp -d /tmp/relaunch-diff-exec.XXXXXX)"
 # shellcheck source=tests/lib/isolate.sh
 . "$(dirname "${BASH_SOURCE[0]}")/lib/isolate.sh"
 isolate "$WORK"
-trap isolate_cleanup EXIT
+cleanup_all() {
+  [[ "$EXEC_DIR" == /tmp/relaunch-diff-exec.* ]] && rm -rf -- "$EXEC_DIR"
+  isolate_cleanup
+}
+trap cleanup_all EXIT
 
 # --- cases -------------------------------------------------------------------
 # One JSON object per case: {name, args, stdin?}. Window-derived probe cases are
@@ -245,14 +252,15 @@ live_reads() { # live_reads <sandbox>: a copy of the real autostart.lua to read
 }
 
 observe() { # observe <engine> <case-json> <outfile> ; fixture mode
-  local engine="$1" case="$2" obs="$3" sb rc=0
+  local engine="$1" case="$2" obs="$3" sb hyprctl_bin rc=0
   sb="$(mktemp -d "$WORK/sb.XXXXXX")"
+  hyprctl_bin="$EXEC_DIR/$(basename "$sb").hyprctl"
   if $live; then
     mkdir -p "$sb/cfg"
     live_reads "$sb"
   else
     "$DIFF_DIR/world.sh" "$sb"
-    stub_hyprctl "$sb.hyprctl" "$sb/clients.json"
+    stub_hyprctl "$hyprctl_bin" "$sb/clients.json"
   fi
   # The installed anchor loader beside the sandbox (out of the file digest; its
   # path is masked like the sandbox's): the Rust engine wires boot only to it.
@@ -277,13 +285,13 @@ observe() { # observe <engine> <case-json> <outfile> ; fixture mode
     RELAUNCH_DATA_DIRS="$ISOLATE_REAL_DATA_DIRS" RELAUNCH_AUTOSTART="$sb/autostart.lua"
   )
   $live || env+=(
-    HOME="$sb/home" HYPRCTL="$sb.hyprctl"
+    HOME="$sb/home" HYPRCTL="$hyprctl_bin"
     RELAUNCH_DATA_DIRS="$sb/data1:$sb/data2" RELAUNCH_CMDLINE_DIR="$sb/cmd"
     RELAUNCH_AUTOSTART="$sb/hypr/autostart.lua" RELAUNCH_HYPRLAND_LUA="$sb/hypr/hyprland.lua"
     RELAUNCH_HYPR_CONF="$sb/hypr/hyprland.conf" RELAUNCH_PLUGIN_DIR="$sb/plugin" PREFIX="$sb/prefix"
   )
   if ! $live && ! jq -e '(.env // {}) | has("PATH")' <<<"$case" >/dev/null; then
-    env+=(PATH="${PATH}:$WORK/path-fixtures")
+    env+=(PATH="${PATH}:$EXEC_DIR/path-fixtures")
   fi
   # Per-case overrides; tokens: @W sandbox, @NOLAUNCHER / @GTKONLY PATH dirs.
   local kv
@@ -322,7 +330,8 @@ observe() { # observe <engine> <case-json> <outfile> ; fixture mode
       tree_digest "$sb" | sed -E "s#${sb//#/\\#}#<W>#g"
     fi
   } >"$obs"
-  isolated_rm "$sb" "$sb.out" "$sb.err" "$sb.hyprctl" "$sb.anchor"
+  isolated_rm "$sb" "$sb.out" "$sb.err" "$sb.anchor"
+  rm -f -- "$hyprctl_bin"
 }
 
 case_file() { printf '%s' "$1" | sed -E 's/[^A-Za-z0-9._:-]/_/g'; }
@@ -338,10 +347,10 @@ done
 cp -a "$WORK/path-none" "$WORK/path-gtk" && ln -s /usr/bin/gtk-launch "$WORK/path-gtk/"
 # Fixture-only fallback stubs for commands world.sh's fixtures expect to resolve
 # on PATH (execOk: true) even in minimal containers without desktop apps installed.
-mkdir -p "$WORK/path-fixtures"
+mkdir -p "$EXEC_DIR/path-fixtures"
 for cmd in xdg-terminal-exec herdr; do
-  printf '#!/bin/sh\nexit 0\n' >"$WORK/path-fixtures/$cmd"
-  chmod +x "$WORK/path-fixtures/$cmd"
+  printf '#!/bin/sh\nexit 0\n' >"$EXEC_DIR/path-fixtures/$cmd"
+  chmod +x "$EXEC_DIR/path-fixtures/$cmd"
 done
 
 W0="$WORK/world0"
