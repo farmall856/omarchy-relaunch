@@ -18,16 +18,28 @@ S="$(mktemp -d)"
 . "$(dirname "${BASH_SOURCE[0]}")/lib/isolate.sh"
 isolate "$S"
 trap isolate_cleanup EXIT
+# Snapshot Hyprland once so bash, Rust, and the verifier compare the exact same
+# set of live windows even if a window opens, closes, or moves mid-run.
+hyprctl clients -j >"$S/clients.json"
+hyprctl monitors -j >"$S/monitors.json"
+cat >"$S/hyprctl" <<EOF
+#!/usr/bin/env bash
+case "\${1:-}" in
+  clients) cat "$S/clients.json" ;;
+  monitors) cat "$S/monitors.json" ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod +x "$S/hyprctl"
 run() { # run <tag> <engine>
   local sb="$S/$1"; mkdir -p "$sb/cfg"
   if [[ -f "$ISOLATE_REAL_AUTOSTART" ]]; then cp -- "$ISOLATE_REAL_AUTOSTART" "$sb/autostart.lua"; fi
-  env RELAUNCH_CONFIG_DIR="$sb/cfg" RELAUNCH_DATA_DIRS="$ISOLATE_REAL_DATA_DIRS" RELAUNCH_AUTOSTART="$sb/autostart.lua" RELAUNCH_HYPRLAND_LUA="$sb/hyprland.lua" \
+  env HYPRCTL="$S/hyprctl" RELAUNCH_CONFIG_DIR="$sb/cfg" RELAUNCH_DATA_DIRS="$ISOLATE_REAL_DATA_DIRS" RELAUNCH_AUTOSTART="$sb/autostart.lua" RELAUNCH_HYPRLAND_LUA="$sb/hyprland.lua" \
     RELAUNCH_HYPR_CONF="$sb/hyprland.conf" RELAUNCH_PLUGIN_DIR="$sb/plugin" PREFIX="$sb/prefix" \
     "$2" list --json | sed "s#$sb#<W>#g" >"$S/$1.json"
 }
 run bash "$ROOT/tests/oracle/relaunch"
 run rust "$RUST"
-hyprctl clients -j >"$S/clients.json"
 python3 -I - "$S/rust.json" "$S/bash.json" "$S/clients.json" <<'EOF'
 import json, shlex, sys
 r = json.load(open(sys.argv[1])); b = json.load(open(sys.argv[2]))
