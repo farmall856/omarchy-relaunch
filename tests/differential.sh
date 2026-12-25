@@ -348,7 +348,7 @@ cp -a "$WORK/path-none" "$WORK/path-gtk" && ln -s /usr/bin/gtk-launch "$WORK/pat
 # Fixture-only fallback stubs for commands world.sh's fixtures expect to resolve
 # on PATH (execOk: true) even in minimal containers without desktop apps installed.
 mkdir -p "$EXEC_DIR/path-fixtures"
-for cmd in xdg-terminal-exec herdr; do
+for cmd in xdg-terminal-exec herdr omarchy-launch-webapp; do
   printf '#!/bin/sh\nexit 0\n' >"$EXEC_DIR/path-fixtures/$cmd"
   chmod +x "$EXEC_DIR/path-fixtures/$cmd"
 done
