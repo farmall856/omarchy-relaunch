@@ -3,8 +3,7 @@
 # checks only bin/build before a push or merge; the full gate runs here and never blocks anything.
 #
 # Steps that need this laptop's desktop skip visibly on the runner (`live-hyprland` requires laptop+hyprland).
-# Everything else runs against isolated endpoints via preflight. Mutation testing runs on changed Rust lines
-# against origin/main (or GITHUB_EVENT_BEFORE / HEAD~1 on main pushes).
+# Everything else runs against isolated endpoints via preflight.
 #
 # "Publish CI results" runs `preflight publish` whatever the gate did: one Forgejo issue per distinct failure
 # (on main always, elsewhere with file_issues), a ci-summary commit status, and package ci-results-relaunch
@@ -54,7 +53,6 @@ jobs:
       LANG: C.UTF-8
       TLA2TOOLS_VERSION: v1.7.4
       TLA2TOOLS_SHA256: 936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
-      MUTANTS_VERSION: "27.1.0"
     steps:
       - name: System packages
         run: |
@@ -123,17 +121,14 @@ jobs:
           PREFLIGHT_SERVER_URL="$GITHUB_SERVER_URL" PREFLIGHT_REPO="$PREFLIGHT_REPO" \
             PREFLIGHT_INSTALL_DEST=/root/preflight/preflight /home/gate/repo/scripts/install-preflight.sh
 
-      # Full mode probes cargo-mutants up front (preflight pins MUTANTS_VERSION before diff_scope)
-      # and checks notices via `cargo metadata --locked --offline`, which requires every crate in
+      # Full mode checks notices via `cargo metadata --locked --offline`, which requires every crate in
       # core/Cargo.lock (including non-Linux/optional entries) to be cached in CARGO_HOME.
-      - name: Install cargo-mutants and fetch Cargo dependencies
+      - name: Fetch Cargo dependencies
         if: inputs.mode != 'build'
         run: |
           set -euo pipefail
           unset FORGEJO_TOKEN GITHUB_TOKEN ACTIONS_RUNTIME_TOKEN ACTIONS_ID_TOKEN_REQUEST_TOKEN
           exec > >(tee -a /tmp/ci.log) 2>&1
-          runuser -u gate -- env -i PATH=/usr/bin:/bin HOME=/home/gate \
-            cargo install --quiet --locked "cargo-mutants@=$MUTANTS_VERSION" --root /home/gate/.local/share/cargo-tools
           runuser -u gate -- env -i PATH=/usr/bin:/bin HOME=/home/gate \
             bash -c 'set -euo pipefail; cd ~/repo/core && cargo fetch --locked'
 

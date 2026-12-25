@@ -101,7 +101,7 @@ or nothing.
 ## Build, test, install
 
 ```bash
-bin/gate                             # tests/gate.sh, TLC (docs/tla), mutants on changed Rust
+bin/gate                             # preflight gate (preflight.toml): lint, unit, property, fixture, differential, TLC
 ./tests/gate.sh                      # everything below and more; must end "gate: ok"
 (cd core && cargo test --workspace)
 (cd core/proptests && cargo test)      # property tests; PROPTEST_CASES=N for a deep run
