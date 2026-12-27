@@ -1,4 +1,4 @@
-# Relaunch tests: bin/gate (preflight) on pushes to main, nightly at 09:25 UTC, and by hand on any branch.
+# Relaunch tests: bin/gate (preflight) on pushes to main and by hand on any branch; no nightly run.
 # Build to push, test in the background (Layton, 2026-12-17; ~/Projects/knowledge/testing.md): the laptop
 # checks only bin/build before a push or merge; the full gate runs here and never blocks anything.
 #
@@ -16,8 +16,6 @@ name: test
 on:
   push:
     branches: [main]
-  schedule:
-    - cron: "25 9 * * *"
   workflow_dispatch:
     inputs:
       mode:

@@ -5,8 +5,8 @@ set -euo pipefail
 
 # Pinned preflight release binary (upgrade via reviewed commit only).
 # Never read PREFLIGHT_SHA256 from the environment: the hash must stay a literal in git.
-readonly PREFLIGHT_VERSION="0.2.0"
-readonly PREFLIGHT_SHA256="5b89d65f5df31ce6e7d6532c0f5f672465dfe334bcd856526279cebbbc50461b"
+readonly PREFLIGHT_VERSION="0.3.3"
+readonly PREFLIGHT_SHA256="cb61265b0fa95853789949c9221cf6a1fdc36f0f983d20771102be5f93bd4e12"
 
 die() { printf 'bin/gate: %s\n' "$1" >&2; exit 1; }
 
