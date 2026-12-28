@@ -120,7 +120,8 @@ omarchy plugin validate .
 and by hand on any branch) and files a Forgejo issue per failure; the
 desktop-only live checks skip there and say so. A release is a `v*` tag pushed
 to Forgejo: `.forgejo/workflows/release.yml` builds it, then pushes the tag to
-GitHub and moves GitHub's `main` to it, where `.github/workflows/release.yml` makes the draft.
+GitHub and moves GitHub's `main` to it. GitHub's `.github/workflows/release.yml` then
+makes the draft.
 
 The gate also checks that the live key store and config dir did not change.
 Never point a test at the installed service or the live key. Every harness
