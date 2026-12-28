@@ -87,14 +87,18 @@ jobs:
           echo "$TAG is $commit, on main; main is $(g rev-parse origin/main)"
 
       - name: Build
+        env:
+          PREFLIGHT_REPO: ${{ vars.PREFLIGHT_REPO }}
         run: |
           set -euo pipefail
           exec > >(tee -a /tmp/ci.log) 2>&1
           unset FORGEJO_TOKEN GITHUB_TOKEN ACTIONS_RUNTIME_TOKEN ACTIONS_RUNTIME_URL ACTIONS_RESULTS_URL
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_CACHE_URL
+          [[ -n "${PREFLIGHT_REPO:-}" ]] || { echo "Build: Forgejo Actions variable PREFLIGHT_REPO must be set"; exit 1; }
           trap 'pkill -KILL -u gate || true' EXIT
-          runuser -u gate -- env -i PATH=/usr/bin:/bin HOME=/home/gate LANG=C.UTF-8 CI=true \
-            bash -c 'cd ~/repo && bin/build'
+          runuser -u gate -- env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/home/gate LANG=C.UTF-8 CI=true \
+            GATE_CONTEXT=runner GITHUB_SERVER_URL="$GITHUB_SERVER_URL" PREFLIGHT_REPO="$PREFLIGHT_REPO" \
+            bash -c 'set -euo pipefail; cd ~/repo; scripts/install-preflight.sh; bin/build'
 
       - name: Push main and the tag to GitHub
         env:
