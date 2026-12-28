@@ -2,8 +2,21 @@
 
 ## Repo / publish
 
-Published at `github.com/farmall856/omarchy-relaunch` (public). Trunk is
-`main`; feature work happens on a branch and lands through a pull request.
+Development happens on the private Forgejo repo
+`git.evosysllc.com/laytonf/relaunch` (remote `origin`). Trunk is `main`;
+feature work happens on a branch pushed to Forgejo and reaches `main` by one
+pull request: `bin/build` passes, a non-author reviews it, and the user
+approves and merges it on the web page. Nobody pushes `main` directly.
+
+`github.com/farmall856/omarchy-relaunch` (public, remote `github`) receives
+releases only. Its push URL is disabled in the shared git config, so a plain
+`git push` can't reach it. A release goes out when a `v*` tag is pushed to
+Forgejo: `.forgejo/workflows/release.yml` checks that the tag is on `main` and
+matches PKGBUILD's `pkgver`, runs `bin/build`, then pushes `main` and the tag
+to GitHub in one fast-forward-only push with the `RELEASE_GITHUB_DEPLOY_KEY`
+deploy key. If GitHub's `main` has commits Forgejo lacks (an outside pull
+request merged there), it stops and pushes nothing: bring those commits into
+Forgejo first. Run by hand, it defaults to a dry run.
 
 Marketplace submit:
 https://github.com/HANCORE-linux/omarchy-plugin-marketplace/issues/new?template=submit-plugin.yml
@@ -14,11 +27,17 @@ That marketplace repo is someone else's — the account here has `pull` but not
 `.gitignore` already excludes generated `config.json` (and a leftover
 `relaunch.conf` name from older installs). Keep it that way.
 
-CI is one workflow, `.github/workflows/release.yml`. A pushed version tag builds
-the package and attaches it to a **draft** release. It never replaces a
-published one. No workflow runs the tests or reviews a pull request: run the
-gate by hand. The `gh` token on this machine has had no `workflow` scope, so
-a push that changes that file may be refused.
+On GitHub, `.github/workflows/release.yml` builds the package for a pushed
+version tag and attaches it to a **draft** release. It never replaces a
+published one. Forgejo ignores `.github/workflows` because `.forgejo/workflows`
+exists.
+
+The tests run on Forgejo (`.forgejo/workflows/test.yml`): on every push to
+`main` and by hand on any branch (mode `full` or
+`build`, `file_issues`). A failure files one Forgejo issue per distinct
+failure; results are published under the `ci-results` account. Checks that
+need this laptop's desktop (the LIVE differential, list and restore-parity
+runs) skip themselves on the runner and say so in the log.
 
 ## Working with other agents
 

@@ -4,8 +4,10 @@ Omarchy Quattro bar widget that captures the current app→workspace layout and
 brings those apps back on the same workspaces after a reboot or crash. The
 user reviews and approves the list, and only a signed list ever launches.
 
-This folder is the source tree. The public repo is
-`github.com/farmall856/omarchy-relaunch`; plugin id is
+This folder is the source tree. Development happens on the private Forgejo
+repo `git.evosysllc.com/laytonf/relaunch` (remote `origin`). The public repo
+`github.com/farmall856/omarchy-relaunch` (remote `github`) receives releases
+only; plugin id is
 `io.github.laytonf.relaunch`. Do not rename the id without updating
 `manifest.json`, QML `moduleName`, `install.sh`, and `git-init.sh`.
 
@@ -92,8 +94,10 @@ or nothing.
 - **Every QML `Text` sets `textFormat: Text.PlainText`**
   (`docs/design/panel.md`).
 - **Never edit `/usr/share/omarchy/`.** Read it for the plugin contract.
-- **Only Claude writes code; other agents review.** The user merges, and no
-  agent pushes to `main` (`docs/contributing.md`).
+- **Only Claude writes code; other agents review.** A change reaches Forgejo's
+  `main` only by a pull request that builds, has a non-author review, and that
+  the user approves and merges. Nothing is pushed to GitHub by hand
+  (`docs/contributing.md`).
 - **The user's stated decisions are the authority.** Many rules in these files
   were written by agents. Check where one came from before calling it the
   user's (`docs/decisions.md`).
@@ -101,6 +105,7 @@ or nothing.
 ## Build, test, install
 
 ```bash
+bin/build                            # compile only: the one check before a push or merge
 bin/gate                             # preflight gate (preflight.toml): lint, unit, property, fixture, differential, TLC
 ./tests/gate.sh                      # everything below and more; must end "gate: ok"
 (cd core && cargo test --workspace)
@@ -109,6 +114,13 @@ node --test tests/*.test.js
 omarchy plugin validate .
 ./install.sh                         # the plugin and the login line; needs the package
 ```
+
+**CI and releases.** Before a push only `bin/build` runs. Forgejo runs
+`bin/gate` in the background (`.forgejo/workflows/test.yml`: pushes to `main`
+and by hand on any branch) and files a Forgejo issue per failure; the
+desktop-only live checks skip there and say so. A release is a `v*` tag pushed
+to Forgejo: `.forgejo/workflows/release.yml` builds it, then pushes `main` and
+the tag to GitHub, where `.github/workflows/release.yml` makes the draft.
 
 The gate also checks that the live key store and config dir did not change.
 Never point a test at the installed service or the live key. Every harness
