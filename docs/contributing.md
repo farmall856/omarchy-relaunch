@@ -12,11 +12,14 @@ approves and merges it on the web page. Nobody pushes `main` directly.
 releases only. Its push URL is disabled in the shared git config, so a plain
 `git push` can't reach it. A release goes out when a `v*` tag is pushed to
 Forgejo: `.forgejo/workflows/release.yml` checks that the tag is on `main` and
-matches PKGBUILD's `pkgver`, runs `bin/build`, then pushes `main` and the tag
-to GitHub in one fast-forward-only push with the `RELEASE_GITHUB_DEPLOY_KEY`
-deploy key. If GitHub's `main` has commits Forgejo lacks (an outside pull
-request merged there), it stops and pushes nothing: bring those commits into
-Forgejo first. Run by hand, it defaults to a dry run.
+matches PKGBUILD's `pkgver`, runs `bin/build`, then pushes the tag to GitHub
+and moves GitHub's `main` to the tagged commit, in one fast-forward-only push
+with the `RELEASE_GITHUB_DEPLOY_KEY` deploy key. GitHub's `main` is therefore
+exactly the last release. If GitHub's `main` has commits Forgejo lacks (an
+outside pull request merged there), it stops and pushes nothing: bring those
+commits into Forgejo first. It also stops if GitHub's `main` is already past
+the tag, and a rerun for a tag that is already out sends nothing. Run by hand,
+it defaults to a dry run.
 
 Marketplace submit:
 https://github.com/HANCORE-linux/omarchy-plugin-marketplace/issues/new?template=submit-plugin.yml
