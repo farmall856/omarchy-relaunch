@@ -1,11 +1,14 @@
 # A release reaches GitHub only through here. On a pushed version tag (v*), once bin/build passes on the tagged
-# commit, this pushes main and the tag to GitHub farmall856/omarchy-relaunch, fast-forward only, never forced.
+# commit, this pushes the tag to GitHub farmall856/omarchy-relaunch and moves GitHub's main to the tagged commit,
+# fast-forward only, never forced. GitHub's main is exactly the last release, not Forgejo's main tip.
 # GitHub's own .github/workflows/release.yml then builds the package and makes the draft release.
 #
 # It stops, pushing nothing, if:
 #   - the tag isn't on main, or PKGBUILD's pkgver isn't the tag;
 #   - GitHub's main has commits this repo lacks (an outside pull request merged there): bring them here first;
+#   - GitHub's main is already past the tagged commit (an older tag pushed after a newer release);
 #   - GitHub already has this tag at a different commit.
+# It stops with success, pushing nothing, if GitHub already has this tag at the tagged commit (a rerun).
 # The push is atomic: main and the tag land together or not at all.
 #
 # It authenticates with RELEASE_GITHUB_DEPLOY_KEY, a write deploy key for that one GitHub repository, held as a
@@ -100,7 +103,7 @@ jobs:
             GATE_CONTEXT=runner GITHUB_SERVER_URL="$GITHUB_SERVER_URL" PREFLIGHT_REPO="$PREFLIGHT_REPO" \
             bash -c 'set -euo pipefail; cd ~/repo; scripts/install-preflight.sh; bin/build'
 
-      - name: Push main and the tag to GitHub
+      - name: Push the tag and main to GitHub
         env:
           DEPLOY_KEY: ${{ secrets.RELEASE_GITHUB_DEPLOY_KEY }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
@@ -119,33 +122,33 @@ jobs:
           git -c safe.directory=/home/gate/repo -c safe.directory=/home/gate/repo/.git \
             clone --quiet --bare --no-local /home/gate/repo "$repo"
           cd "$repo"
-          # The checkout's own main is origin/main as cloned; tags come along.
-          main=$(git rev-parse refs/heads/main)
           commit=$(git rev-parse "refs/tags/$TAG^{commit}")
+          # An annotated tag lists twice; the ^{} line is the commit it points at. Both names are given, because
+          # ls-remote drops the ^{} line when asked for the tag's name alone.
+          tag_lines=$(git ls-remote --tags "$RELEASE_REMOTE" "refs/tags/$TAG" "refs/tags/$TAG^{}")
+          remote_commit=$(awk -v t="refs/tags/$TAG^{}" '$2==t{print $1}' <<<"$tag_lines")
+          [[ -n $remote_commit ]] || remote_commit=$(awk -v t="refs/tags/$TAG" '$2==t{print $1}' <<<"$tag_lines")
+          if [[ -n $remote_commit ]]; then
+            [[ $remote_commit == "$commit" ]] ||
+              { echo "GitHub already has $TAG at $remote_commit, not $commit. Nothing was pushed."; exit 1; }
+            echo "GitHub already has $TAG at $commit: this release is out. Nothing was pushed."
+            exit 0
+          fi
           remote_main=$(git ls-remote "$RELEASE_REMOTE" refs/heads/main | cut -f1)
           if [[ -n $remote_main ]]; then
-            if ! { git cat-file -e "$remote_main^{commit}" 2>/dev/null && git merge-base --is-ancestor "$remote_main" "$main"; }; then
+            if ! git cat-file -e "$remote_main^{commit}" 2>/dev/null; then
               echo "GitHub's main ($remote_main) has commits this repository lacks, perhaps a pull request merged there."
               echo "Bring them into Forgejo's main first, then push the tag again. Nothing was pushed."
               exit 1
             fi
+            git merge-base --is-ancestor "$remote_main" "$commit" ||
+              { echo "GitHub's main ($remote_main) is already past $TAG ($commit). Nothing was pushed."; exit 1; }
           fi
-          # An annotated tag lists twice; the ^{} line is the commit it points at.
-          tag_lines=$(git ls-remote --tags "$RELEASE_REMOTE" "refs/tags/$TAG")
-          remote_commit=$(awk -v t="refs/tags/$TAG^{}" '$2==t{print $1}' <<<"$tag_lines")
-          [[ -n $remote_commit ]] || remote_commit=$(awk -v t="refs/tags/$TAG" '$2==t{print $1}' <<<"$tag_lines")
-          refs=("$main:refs/heads/main")
-          if [[ -z $remote_commit ]]; then
-            refs+=("refs/tags/$TAG:refs/tags/$TAG")
-          else
-            [[ $remote_commit == "$commit" ]] ||
-              { echo "GitHub already has $TAG at $remote_commit, not $commit. Nothing was pushed."; exit 1; }
-            echo "GitHub already has $TAG at $commit; only main is pushed"
-          fi
+          refs=("$commit:refs/heads/main" "refs/tags/$TAG:refs/tags/$TAG")
           dry=()
           [[ ${INPUT_DRY_RUN:-false} != true ]] || dry=(--dry-run)
           git push --atomic --porcelain "${dry[@]}" "$RELEASE_REMOTE" "${refs[@]}"
-          echo "pushed${dry[0]:+ (dry run)}: main $main and $TAG ($commit) to $RELEASE_REMOTE"
+          echo "pushed${dry[0]:+ (dry run)}: $TAG and main at $commit to $RELEASE_REMOTE"
 
       # Forgejo's API can't read job logs, so a failure posts the log's last lines as a commit status (ci-log),
       # with the job token masked. The deploy key is never printed, so it can't be in the log.
