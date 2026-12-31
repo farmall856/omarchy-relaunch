@@ -16,7 +16,7 @@
 # activation, the anchor loader, and the systemd unit.
 
 pkgname=omarchy-relaunch
-pkgver=2.1.0
+pkgver=2.2.0
 pkgrel=1
 pkgdesc="Relaunch system core: login-time, signature-verified app relauncher for Omarchy (helper package for the Relaunch shell plugin)"
 arch=('x86_64' 'aarch64')
@@ -30,7 +30,7 @@ install="$pkgname.install"
 # The exact commit of tag v$pkgver: a moved tag cannot change what builds. The
 # release workflow builds the tagged commit; packaging/pin-release.sh writes it
 # here and in packaging/boot-tools.pin, and the gate checks the two agree.
-_commit=0a11553182c19aef7d3f3a8bb865f39c84ca30af
+_commit=16dc3a042875dc529158d6f77a3a2f0c8127dce1
 source=("$pkgname::git+$url.git#commit=$_commit")
 sha256sums=('SKIP')
 

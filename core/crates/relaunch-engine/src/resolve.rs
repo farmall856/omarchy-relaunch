@@ -19,7 +19,7 @@ use serde::de::{MapAccess, Visitor};
 use serde::Deserializer;
 use serde_json::{json, Value};
 
-use crate::argv::{basename, leaf_for_exec, program};
+use crate::argv::{basename, leaf_for_exec, leaf_from_argv, program};
 use crate::host::{Foreground, Proc};
 use crate::index::DesktopIndex;
 use crate::shell::{split_stored, Exec};
@@ -347,7 +347,7 @@ pub fn capture_resolve(
             if let Some(Shown::Command { argv: hosted, cwd }) = shown {
                 return Capture {
                     cwd,
-                    hosted: program(&hosted).map(str::to_owned),
+                    hosted: leaf_from_argv(&hosted),
                     ..capture(
                         hosted_command(index, &argv, hosted),
                         Some(ExecSource::Cmdline),
@@ -407,7 +407,7 @@ fn named_command(index: &DesktopIndex, argv: &[String]) -> Option<String> {
             .cloned()
             .collect()
     };
-    program(&rest).map(str::to_owned)
+    leaf_from_argv(&rest)
 }
 
 /// What a terminal emulator window shows in its foreground.
@@ -867,6 +867,17 @@ mod tests {
         assert_eq!(
             w.capture("herdr", 10, false).hosted.as_deref(),
             Some("herdr")
+        );
+        let w = terminal(
+            "fg-named-sh",
+            &["foot", "--app-id=TUI.float", "-e", "bash", "-c", "dua i /"],
+            12,
+            &[FOOT],
+        );
+        assert_eq!(
+            w.capture("TUI.float", 10, false).hosted.as_deref(),
+            Some("dua"),
+            "named for the program its shell runs, not the shell"
         );
     }
 

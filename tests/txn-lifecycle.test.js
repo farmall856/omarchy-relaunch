@@ -907,3 +907,88 @@ test("the retired AUR verdicts are not understood as answers", () => {
     assert.equal(h.count("manage"), 0, result + ": nothing spawned")
   }
 })
+
+test("opening the panel runs the offline update check once, and a newer version shows", () => {
+  const h = coreHarness()
+  h.c.check({ updates: true })
+  h.c.probeEnded(h.lastOp("probe"), PKG("1.0.7-1", "11.100"))
+  assert.equal(h.s.phase, "checking-updates")
+  assert.equal(h.count("updates"), 1)
+  h.c.updatesChecked(h.lastOp("updates"), { result: "newer", installed: "1.0.7-1", latest: "1.0.8-1" })
+  assert.equal(h.s.phase, "update-available")
+  assert.equal(h.s.message, "Update available: 1.0.7-1 → 1.0.8-1")
+  // Reopened while an update is known: the probe changes nothing and no check repeats.
+  h.c.check({ updates: true })
+  h.c.probeEnded(h.lastOp("probe"), PKG("1.0.7-1", "11.100"))
+  assert.equal(h.s.phase, "update-available")
+  assert.equal(h.count("updates"), 1)
+})
+
+test("the check on open says nothing when up to date; a check the user asks for still does", () => {
+  const h = coreHarness()
+  h.c.check({ updates: true })
+  h.c.probeEnded(h.lastOp("probe"), PKG("1.0.7-1", "11.100"))
+  assert.equal(h.s.message, "")
+  h.c.updatesChecked(h.lastOp("updates"), { result: "current", installed: "1.0.7-1" })
+  assert.equal(h.s.phase, "ready")
+  assert.equal(h.s.message, "")
+  h.c.checkUpdates()
+  h.c.updatesChecked(h.lastOp("updates"), { result: "current", installed: "1.0.7-1" })
+  assert.equal(h.s.message, "Up to date (1.0.7-1).")
+})
+
+test("no check on open for a development install, a plain Check again, or a missing core", () => {
+  const dev = coreHarness()
+  dev.c.check({ updates: true })
+  dev.c.probeEnded(dev.lastOp("probe"), HERE)
+  assert.equal(dev.s.phase, "ready")
+  assert.equal(dev.count("updates"), 0)
+  const plain = coreHarness()
+  plain.c.check()
+  plain.c.probeEnded(plain.lastOp("probe"), PKG("1.0.7-1", "11.100"))
+  assert.equal(plain.count("updates"), 0)
+  const gone = coreHarness()
+  gone.c.check({ updates: true })
+  gone.c.probeEnded(gone.lastOp("probe"), ABSENT)
+  assert.equal(gone.s.phase, "missing")
+  assert.equal(gone.count("updates"), 0)
+})
+
+function updateKnown() {
+  const h = coreHarness()
+  h.c.check({ updates: true })
+  h.c.probeEnded(h.lastOp("probe"), PKG("1.0.7-1", "11.100"))
+  h.c.updatesChecked(h.lastOp("updates"), { result: "newer", installed: "1.0.7-1", latest: "1.0.8-1" })
+  assert.equal(h.s.phase, "update-available")
+  return h
+}
+
+test("reopening the panel while the update runs only looks; the update still finishes", () => {
+  const h = updateKnown()
+  h.c.update()
+  const op = h.lastOp("manage")
+  assert.equal(h.c.check({ updates: true }), true)
+  h.c.probeEnded(op, PKG("1.0.7-1", "11.100"))
+  assert.equal(h.s.phase, "updating", "not ended by a reopen")
+  assert.equal(h.s.isError, false)
+  assert.equal(h.count("updates"), 1, "no update check while a terminal is open")
+  terminalDone(h, PKG("1.0.8-1", "12.200"))
+  assert.equal(h.s.phase, "wiring")
+})
+
+test("a known update is dropped when the package changed outside the panel or became a development install", () => {
+  const up = updateKnown()
+  up.c.check({ updates: true })
+  up.c.probeEnded(up.lastOp("probe"), PKG("1.0.8-1", "12.200"))
+  assert.equal(up.s.phase, "checking-updates", "asks again for the new version")
+  up.c.updatesChecked(up.lastOp("updates"), { result: "current", installed: "1.0.8-1" })
+  assert.equal(up.s.phase, "ready")
+  assert.equal(up.s.message, "")
+  const dev = updateKnown()
+  dev.c.check({ updates: true })
+  dev.c.probeEnded(dev.lastOp("probe"), HERE)
+  assert.equal(dev.s.phase, "ready")
+  assert.equal(dev.s.update, null)
+  assert.equal(dev.c.update(), false, "no Update on a development install")
+  assert.equal(dev.count("manage"), 0)
+})

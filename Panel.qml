@@ -503,7 +503,7 @@ Panel {
         root.run(["list", "--json"])
       }
     })
-    root.core.check()
+    root.core.check({ updates: true })
     root.run(["list", "--json"])
   }
 
@@ -513,7 +513,7 @@ Panel {
   // Opening it looks for the boot tools again (installed or removed since).
   onOpenedChanged: {
     if (!root.opened && root.txn) root.txn.cancel()
-    if (root.opened && root.core) root.core.check()
+    if (root.opened && root.core) root.core.check({ updates: true })
   }
 
   // --- Boot tools processes (CoreInstall.js decides; these only run) ---
@@ -1255,6 +1255,49 @@ Panel {
             visible: root.coreShown
             width: parent.width
             spacing: content.spacing
+            // A newer boot tools version, said at the top where it is seen; the
+            // Boot tools section at the bottom keeps the details and the rest.
+            Rectangle {
+              visible: root.corePhase === "update-available" || root.corePhase === "updating"
+              width: parent.width
+              height: visible ? updateBody.implicitHeight + Style.space(20) : 0
+              radius: Style.space(6)
+              color: "transparent"
+              border.color: root.coreMessageIsError ? Commons.Color.urgent : root.ink
+              border.width: 1
+              Column {
+                id: updateBody
+                x: Style.space(10)
+                y: Style.space(10)
+                width: parent.width - Style.space(20)
+                spacing: Style.space(8)
+                Text {
+                  textFormat: Text.PlainText
+                  width: parent.width
+                  wrapMode: Text.WordWrap
+                  text: root.coreMessage
+                  color: root.coreMessageIsError ? Commons.Color.urgent : root.ink
+                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                  font.pixelSize: Style.font.bodySmall
+                }
+                Flow {
+                  width: parent.width
+                  spacing: Style.space(8)
+                  Chip {
+                    visible: root.corePhase === "update-available"
+                    label: "Update"
+                    inactive: root.coreBusy
+                    onClicked: if (!root.coreBusy) root.core.update()
+                  }
+                  Chip {
+                    visible: root.corePhase === "updating"
+                    label: "I'm done"
+                    inactive: root.coreChecking
+                    onClicked: if (!root.coreChecking) root.core.check()
+                  }
+                }
+              }
+            }
             // The two captures. Both read the open windows and are reviewed and
             // authorized. "Capture" replaces the boot list (and asks before it
             // drops anything); "Add" only adds windows no pin has, and changes
