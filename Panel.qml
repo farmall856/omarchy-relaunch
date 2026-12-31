@@ -1263,7 +1263,7 @@ Panel {
               height: visible ? updateBody.implicitHeight + Style.space(20) : 0
               radius: Style.space(6)
               color: "transparent"
-              border.color: root.ink
+              border.color: root.coreMessageIsError ? Commons.Color.urgent : root.ink
               border.width: 1
               Column {
                 id: updateBody
@@ -1276,7 +1276,7 @@ Panel {
                   width: parent.width
                   wrapMode: Text.WordWrap
                   text: root.coreMessage
-                  color: root.ink
+                  color: root.coreMessageIsError ? Commons.Color.urgent : root.ink
                   font.family: root.bar ? root.bar.fontFamily : Style.font.family
                   font.pixelSize: Style.font.bodySmall
                 }

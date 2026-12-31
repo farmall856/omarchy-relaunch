@@ -139,6 +139,7 @@ function create(fx) {
 
   function missing(text, isError) {
     s.phase = "missing"
+    s.update = null
     s.message = text || ""
     s.isError = !!isError
   }
@@ -149,11 +150,15 @@ function create(fx) {
     // Probe on panel open, and from "Check again". While installing it is the
     // user saying the terminal is done: a failed probe then ends the attempt.
     // Nothing while a probe is out or the wiring runs.
-    // opts.updates: the panel opened, so run the update check after the probe.
+    // opts.updates: the panel opened. Then the update check follows the probe,
+    // and a terminal still open is only looked at, as poll() does: reopening
+    // the panel is not the user saying the terminal is done.
     check: function (opts) {
       if (s.probing || s.phase === "wiring" || s.phase === "checking-updates") return false
-      if (TERMINAL.hasOwnProperty(s.phase)) s.installEnded = true
-      s.wantUpdates = !!(opts && opts.updates)
+      var opened = !!(opts && opts.updates)
+      var inTerminal = TERMINAL.hasOwnProperty(s.phase)
+      if (inTerminal && !opened) s.installEnded = true
+      s.wantUpdates = opened && !inTerminal
       probe()
       render()
       return true
@@ -166,6 +171,8 @@ function create(fx) {
     probeEnded: function (op, r) {
       if (op !== s.op || !s.probing) return
       s.probing = false
+      var auto = s.wantUpdates
+      s.wantUpdates = false
       if (r && r.failed) {
         s.message = "Could not check the boot tools: the check did not finish. Use Check again, or reopen the panel."
         s.isError = true
@@ -202,6 +209,7 @@ function create(fx) {
           // Never set up for this user, or the line has since gone: nothing
           // would launch at login. The user's config is edited only on a click.
           s.phase = "unwired"
+          s.update = null
           s.confirm = ""
           s.message = "The boot tools are installed, but the line that starts Relaunch at login is not in your hyprland.lua. Nothing launches until you finish setup."
           s.isError = true
@@ -210,8 +218,11 @@ function create(fx) {
       } else if (s.phase !== "missing") {
         missing("", false)
       }
-      var auto = s.wantUpdates
-      s.wantUpdates = false
+      // A known update that this probe no longer bears out (upgraded outside
+      // the panel, or now a development install) is dropped; the check on
+      // open then asks again.
+      if (s.phase === "update-available" && (!s.version || !s.update || s.version !== s.update.from))
+        ready("", false)
       if (auto && s.phase === "ready" && s.version && !s.isError) {
         startUpdateCheck(true)
         return
@@ -281,6 +292,7 @@ function create(fx) {
         fx.ready()
       } else {
         s.phase = "unwired"
+        s.update = null
         var why = r && r.stderr ? String(r.stderr) : (r && r.started ? "exit " + r.exitCode : "could not run it")
         s.message = "The boot tools are installed, but wiring the login step failed (" + why + "). Try again."
         s.isError = true
@@ -324,7 +336,7 @@ function create(fx) {
 
     // Update: only once a check found a newer version.
     update: function () {
-      if (s.phase !== "update-available" || busy()) return false
+      if (s.phase !== "update-available" || !s.version || busy()) return false
       manage("update", "updating", "Updating in the terminal window. Enter your password there when asked.")
       render()
       return true
