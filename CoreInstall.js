@@ -58,7 +58,13 @@ function create(fx) {
     // The version and stamp when a package change started.
     before: null,
     // What the wiring follows: "install", "update" or "reinstall".
-    wiredFor: "install"
+    wiredFor: "install",
+    // The panel opened: once this probe finds the package ready, the offline
+    // update check follows by itself, so a new version shows without a click.
+    wantUpdates: false,
+    // The running update check was started by the panel, not by the user: an
+    // up-to-date answer then says nothing.
+    autoCheck: false
   }
 
   // The terminal phases, and what each runs.
@@ -106,6 +112,17 @@ function create(fx) {
     return !!r.stamp && r.stamp !== s.before.stamp
   }
 
+  function startUpdateCheck(auto) {
+    s.op += 1
+    s.autoCheck = auto
+    s.phase = "checking-updates"
+    s.confirm = ""
+    if (!auto) s.message = "Checking for a newer version…"
+    s.isError = false
+    fx.checkUpdates(s.op)
+    render()
+  }
+
   function probe() {
     s.probing = true
     fx.probe(s.op)
@@ -132,9 +149,11 @@ function create(fx) {
     // Probe on panel open, and from "Check again". While installing it is the
     // user saying the terminal is done: a failed probe then ends the attempt.
     // Nothing while a probe is out or the wiring runs.
-    check: function () {
+    // opts.updates: the panel opened, so run the update check after the probe.
+    check: function (opts) {
       if (s.probing || s.phase === "wiring" || s.phase === "checking-updates") return false
       if (TERMINAL.hasOwnProperty(s.phase)) s.installEnded = true
+      s.wantUpdates = !!(opts && opts.updates)
       probe()
       render()
       return true
@@ -190,6 +209,12 @@ function create(fx) {
         else if (s.phase === "checking") s.phase = "ready"
       } else if (s.phase !== "missing") {
         missing("", false)
+      }
+      var auto = s.wantUpdates
+      s.wantUpdates = false
+      if (auto && s.phase === "ready" && s.version && !s.isError) {
+        startUpdateCheck(true)
+        return
       }
       render()
     },
@@ -271,13 +296,7 @@ function create(fx) {
         render()
         return false
       }
-      s.op += 1
-      s.phase = "checking-updates"
-      s.confirm = ""
-      s.message = "Checking for a newer version…"
-      s.isError = false
-      fx.checkUpdates(s.op)
-      render()
+      startUpdateCheck(false)
       return true
     },
 
@@ -292,9 +311,9 @@ function create(fx) {
         s.message = "Update available: " + s.update.from + " → " + s.update.to
         s.isError = false
       } else if (res === "current") {
-        ready("Up to date (" + String(r.installed) + ").", false)
+        ready(s.autoCheck ? "" : "Up to date (" + String(r.installed) + ").", false)
       } else if (res === "notpkg") {
-        ready(NOT_A_PACKAGE, false)
+        ready(s.autoCheck ? "" : NOT_A_PACKAGE, false)
       } else if (res === "badpin") {
         ready("This plugin's boot tools pin is unreadable. Reinstall or update the plugin.", true)
       } else {
